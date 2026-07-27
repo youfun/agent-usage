@@ -1,0 +1,18 @@
+[package]
+name = "grok-usage-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared Grok CLI usage: subscription billing + session token/cost"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+reqwest = { workspace = true }
+dirs = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

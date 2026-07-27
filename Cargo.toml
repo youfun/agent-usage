@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/grok-usage-core",
+    "crates/grok-usage-cli",
+    "crates/grok-usage-tray",
+]
+default-members = [
+    "crates/grok-usage-cli",
+    "crates/grok-usage-tray",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/local/grok-usage"
+authors = ["local"]
+
+[workspace.dependencies]
+grok-usage-core = { path = "crates/grok-usage-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+chrono = { version = "0.4", features = ["serde", "clock"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+dirs = "6"
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -1,0 +1,233 @@
+# grok-usage
+
+**Language / 语言:** [English](README.md) · [中文](README.zh-CN.md)
+
+Cross-platform monitor for **Grok Build CLI** usage.
+
+| Surface | What it shows |
+|---------|----------------|
+| **Subscription** | Weekly limit % from official billing API |
+| **Token cost** | in / out / cached + USD (server ticks, else API price table) |
+| **Windows** | Weekly limit period · this month · today |
+| **UI** | Compact menu bar (`2%`) + tray dropdown; CLI for scripts |
+
+**Stack:** Rust core + CLI + tray (macOS first). Logic is shared so Linux/Windows trays can reuse the same crate later.
+
+```text
+crates/
+  grok-usage-core/   # auth, billing, sessions, cache, pricing, format
+  grok-usage-cli/    # `grok-usage` binary
+  grok-usage-tray/   # menu bar dropdown
+scripts/
+  package-macos-app.sh   # build .app + install to Applications
+prices.json          # fallback API $/1M rates (embedded)
+LICENSE              # MIT
+```
+
+Not an official xAI product.
+
+---
+
+## Requirements
+
+- Rust 1.75+ (edition 2021)
+- `grok login` so `~/.grok/auth.json` exists
+- macOS 13+ for the tray / `.app` (CLI works on other platforms)
+
+## Build & run
+
+```bash
+cd grok-usage
+cargo build --release
+
+# CLI
+./target/release/grok-usage status
+./target/release/grok-usage status --json
+
+# Menu bar binary (no .app)
+./target/release/grok-usage-tray
+```
+
+Dev:
+
+```bash
+cargo run -p grok-usage-cli -- status
+cargo run -p grok-usage-tray
+```
+
+| Flag | Meaning |
+|------|---------|
+| `--json` | Machine-readable snapshot |
+| `--no-sub` | Skip billing API |
+| `--no-tokens` | Skip session token scan |
+| `--no-cache` | Re-parse all `updates.jsonl` |
+| `--prices PATH` | Override fallback price table |
+| `--proxy URL` | Override CLI chat proxy base |
+
+Env: `GROK_HOME` overrides `~/.grok`.
+
+---
+
+## Packaging the macOS app
+
+Produces a double-clickable **Grok Usage.app**. **Does not** add a login item (no boot auto-start).
+
+### One-shot (recommended)
+
+```bash
+cd grok-usage
+chmod +x scripts/package-macos-app.sh
+./scripts/package-macos-app.sh
+```
+
+What the script does:
+
+1. `cargo build --release -p grok-usage-tray`
+2. Assemble `dist/Grok Usage.app`:
+   - `Contents/MacOS/grok-usage-tray` ← release binary  
+   - `Contents/Resources/AppIcon.icns` ← tray assets  
+   - `Contents/Info.plist` (`LSUIElement=true` menu-bar agent, bundle id `dev.selftool.grok-usage`)
+3. Ad-hoc `codesign --sign -` for local use
+4. Install copies (overwrite if present):
+   - `~/Applications/Grok Usage.app`
+   - `/Applications/Grok Usage.app` (only if writable)
+
+### Manual steps (same result)
+
+```bash
+cd grok-usage
+cargo build --release -p grok-usage-tray
+
+APP="dist/Grok Usage.app"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+
+cp target/release/grok-usage-tray "$APP/Contents/MacOS/"
+chmod +x "$APP/Contents/MacOS/grok-usage-tray"
+cp crates/grok-usage-tray/assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+
+# Write Info.plist (see scripts/package-macos-app.sh for the full template)
+# Required keys: CFBundleExecutable=grok-usage-tray, CFBundleIconFile=AppIcon,
+# CFBundleIdentifier=dev.selftool.grok-usage, LSUIElement=true
+
+codesign --force --deep --sign - "$APP"
+
+cp -R "$APP" "$HOME/Applications/"
+# optional system-wide:
+# cp -R "$APP" /Applications/
+```
+
+### Launch after packaging
+
+```bash
+open -a "Grok Usage"
+# or double-click from Finder → Applications
+```
+
+| Path | Role |
+|------|------|
+| `dist/Grok Usage.app` | Build output in the repo |
+| `~/Applications/Grok Usage.app` | Per-user install |
+| `/Applications/Grok Usage.app` | System Applications (if installed) |
+
+Notes:
+
+- Menu-bar agent: little/no Dock icon; look at the status bar for **%** and the app icon.
+- After reboot, **open the app again manually** — packaging never configures Login Items.
+- First open may require **System Settings → Privacy & Security** (“Open Anyway”) because of ad-hoc signature / unsigned-local build.
+- Rebuild + re-run the package script after code changes to refresh the installed app.
+
+---
+
+## Menu bar & dropdown
+
+- **Title:** subscription percent only (e.g. `2%`)
+- **Icon:** packaged mark (`crates/grok-usage-tray/assets/`, `AppIcon.icns`)
+- **Dropdown:** Weekly limit + **reset** time; token cost for **Weekly limit period / This month / Today**; per-model rows (period); last update; Refresh / Quit
+- **Token display:** compact units (`11.4M`, `84.2K`)
+- Auto-refresh ~60s (or Refresh)
+
+### Weekly limit period = same clock as quota %
+
+Token **Weekly limit period** uses billing `period_start` … `period_end` — the **same** interval as subscription Weekly limit / ~7-day reset.
+
+| Window | Meaning |
+|--------|---------|
+| **Weekly limit period** | Same as Weekly limit pool from billing |
+| **This month** | Local calendar month |
+| **Today** | Local calendar day |
+
+---
+
+## How monitoring works
+
+```text
+~/.grok/auth.json  ──►  Bearer for billing API
+~/.grok/sessions/**/updates.jsonl  ──►  last turn_completed.usage per session
+prices.json (fallback)  ──►  only if costUsdTicks missing
+```
+
+No process injection. Each collect re-reads billing + sessions (with disk cache).
+
+### Session cache
+
+| Item | Detail |
+|------|--------|
+| Path | `~/.grok/usage-cache/sessions.json` |
+| Key | Absolute path of `updates.jsonl` |
+| Invalidate | `mtime` + `size` change |
+| Disable | `--no-cache` |
+
+---
+
+## Cost calculation basis
+
+Subscription **%** and token **$** are different systems.
+
+### Priority
+
+| Priority | Source | Formula |
+|----------|--------|---------|
+| **1** | Session `costUsdTicks` | `usd = ticks / 1e10` (same as Grok Build) |
+| **2** | `prices.json` from [docs.x.ai pricing](https://docs.x.ai/developers/pricing) | uncached×in + cached×cache + out×out per 1M |
+
+`cost_source`: `server_ticks` | `price_table` | `mixed_or_price_table`.
+
+### Fallback rates (short context &lt; 200k), USD / 1M tokens
+
+| Model | In | Cached | Out |
+|-------|---:|-------:|----:|
+| grok-4.5 | 2.00 | 0.30 | 6.00 |
+| grok-4.3 / 4.20 | 1.25 | 0.20 | 2.50 |
+| grok-build-0.1 | 1.00 | 0.20 | 2.00 |
+
+Long context (≥ 200k): 2× those rates. Aliases live in `prices.json`.
+
+### Subscription
+
+`GET https://cli-chat-proxy.grok.com/v1/billing?format=credits` with OAuth from `auth.json`.
+
+### Not claimed
+
+- Not an invoice or official billing UI  
+- Fallback estimates can diverge from true charges  
+- Incomplete sessions under-count until `turn_completed` is written  
+
+---
+
+## Roadmap
+
+- [x] core + CLI + session cache  
+- [x] macOS tray + **Grok Usage.app** packaging  
+- [ ] Linux / Windows tray  
+- [ ] Optional Grok Build plugin wrapping `grok-usage status`  
+
+---
+
+## License
+
+[MIT](LICENSE) — Copyright (c) 2026 youfun.
+
+---
+
+**Language / 语言:** [English](README.md) · [中文](README.zh-CN.md)

@@ -1,0 +1,16 @@
+[package]
+name = "grok-usage-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CLI for Grok usage (subscription + tokens/cost)"
+
+[[bin]]
+name = "grok-usage"
+path = "src/main.rs"
+
+[dependencies]
+grok-usage-core = { workspace = true }
+clap = { workspace = true }
+serde_json = { workspace = true }
+tracing-subscriber = { workspace = true }
