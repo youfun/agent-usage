@@ -2,6 +2,8 @@
 //!
 //! Keyed by absolute path of `updates.jsonl`. A hit requires matching
 //! `mtime_ms` + `size` so we never serve stale totals after Grok appends.
+//!
+//! Cache stores **per-turn** rows (v2+). Time windows are applied at scan time.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -12,9 +14,10 @@ use std::time::SystemTime;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::sessions::{SessionSnapshot, TokenBucket};
+use crate::sessions::{SessionSnapshot, TurnUsage};
 
-pub const CACHE_VERSION: u32 = 1;
+/// Bump when on-disk shape changes (invalidates old caches).
+pub const CACHE_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,10 +43,9 @@ pub struct CachedSession {
     pub mtime_ms: u64,
     pub size: u64,
     pub last_ts: Option<DateTime<Utc>>,
-    pub totals: TokenBucket,
+    /// Per-turn usage (v2). Empty when only legacy fields were present.
     #[serde(default)]
-    pub by_model: BTreeMap<String, TokenBucket>,
-    pub turns: u64,
+    pub turns: Vec<TurnUsage>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -63,6 +65,7 @@ impl SessionCacheFile {
         let reader = BufReader::new(file);
         match serde_json::from_reader::<_, SessionCacheFile>(reader) {
             Ok(c) if c.version == CACHE_VERSION => c,
+            // v1 stored last-turn-only totals; force full reparse.
             _ => Self {
                 version: CACHE_VERSION,
                 sessions: BTreeMap::new(),
@@ -90,9 +93,7 @@ impl SessionCacheFile {
         if entry.mtime_ms == mtime_ms && entry.size == size {
             Some(SessionSnapshot {
                 last_ts: entry.last_ts,
-                totals: entry.totals.clone(),
-                by_model: entry.by_model.clone(),
-                turns: entry.turns,
+                turns: entry.turns.clone(),
             })
         } else {
             None
@@ -107,9 +108,7 @@ impl SessionCacheFile {
                 mtime_ms,
                 size,
                 last_ts: snap.last_ts,
-                totals: snap.totals.clone(),
-                by_model: snap.by_model.clone(),
-                turns: snap.turns,
+                turns: snap.turns.clone(),
             },
         );
     }

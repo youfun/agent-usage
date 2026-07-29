@@ -1,8 +1,13 @@
 //! Shared logic for Grok CLI usage monitoring.
 //!
 //! - **Subscription**: `GET {proxy}/billing?format=credits` with OAuth from `~/.grok/auth.json`
-//! - **Tokens / cost**: last `turn_completed.usage` per session under `~/.grok/sessions`
+//! - **Tokens / cost**: sum of every `turn_completed.usage` under `~/.grok/sessions`
+//!   (each event is that turn's usage, not a session cumulative total)
 //! - **Session cache**: `~/.grok/usage-cache/sessions.json` (mtime+size keyed)
+//!
+//! Upstream semantics are tracked against open-source
+//! [xai-org/grok-build](https://github.com/xai-org/grok-build) — see the
+//! repository `docs/UPSTREAM.md` and `upstream.json` pin.
 
 mod auth;
 mod billing;
@@ -19,8 +24,8 @@ pub use format::{format_token_trio, format_tokens, format_usd};
 pub use paths::{GrokPaths, PathsError};
 pub use pricing::{CostEstimate, PriceTable, PricingError, USD_TICKS_PER_USD, ticks_to_usd};
 pub use sessions::{
-    ScanOptions, SessionScanError, SessionSnapshot, TokenBucket, TokenTotals, parse_rfc3339_utc,
-    scan_sessions, start_of_local_day, start_of_local_month,
+    ScanOptions, SessionScanError, SessionSnapshot, TokenBucket, TokenTotals, TurnUsage,
+    parse_rfc3339_utc, scan_sessions, start_of_local_day, start_of_local_month,
 };
 pub use snapshot::{
     CollectOptions, DEFAULT_RESET_PERIOD_DAYS, Snapshot, SnapshotError, TokenWindow,

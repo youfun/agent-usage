@@ -20,11 +20,17 @@ crates/
   grok-usage-tray/   # menu bar dropdown
 scripts/
   package-macos-app.sh   # build .app + install to Applications
+  check-upstream-usage.sh  # diff usage code vs open-source Grok Build pin
+docs/
+  UPSTREAM.md        # concept map + GitHub permalinks into xai-org/grok-build
+upstream.json        # verified commit SHA for usage semantics
 prices.json          # fallback API $/1M rates (embedded)
 LICENSE              # MIT
 ```
 
 Not an official xAI product.
+
+**Upstream tracking:** usage reconstruction is pinned to open-source [xai-org/grok-build](https://github.com/xai-org/grok-build). See [docs/UPSTREAM.md](docs/UPSTREAM.md) for file-level hyperlinks and how to re-sync when the CLI changes.
 
 ---
 
@@ -163,11 +169,13 @@ Token **Weekly limit period** uses billing `period_start` … `period_end` — t
 
 ```text
 ~/.grok/auth.json  ──►  Bearer for billing API
-~/.grok/sessions/**/updates.jsonl  ──►  last turn_completed.usage per session
+~/.grok/sessions/**/updates.jsonl  ──►  sum every turn_completed.usage (per-turn, not cumulative)
 prices.json (fallback)  ──►  only if costUsdTicks missing
 ```
 
 No process injection. Each collect re-reads billing + sessions (with disk cache).
+
+**Important:** Grok Build writes `usage` on each `turn_completed` for **that turn only** (frozen `prompt_usage`; session ledger is in-memory only). This tool sums all turns whose timestamp falls in the window (`today` / weekly period / month). Taking only the last turn under-counts multi-turn sessions badly. Details and upstream links: [docs/UPSTREAM.md](docs/UPSTREAM.md).
 
 ### Session cache
 
@@ -175,7 +183,8 @@ No process injection. Each collect re-reads billing + sessions (with disk cache)
 |------|--------|
 | Path | `~/.grok/usage-cache/sessions.json` |
 | Key | Absolute path of `updates.jsonl` |
-| Invalidate | `mtime` + `size` change |
+| Value | Per-turn usage rows (cache v3) |
+| Invalidate | `mtime` + `size` change, or cache version mismatch |
 | Disable | `--no-cache` |
 
 ---
@@ -188,10 +197,12 @@ Subscription **%** and token **$** are different systems.
 
 | Priority | Source | Formula |
 |----------|--------|---------|
-| **1** | Session `costUsdTicks` | `usd = ticks / 1e10` (same as Grok Build) |
-| **2** | `prices.json` from [docs.x.ai pricing](https://docs.x.ai/developers/pricing) | uncached×in + cached×cache + out×out per 1M |
+| **1** | Session `costUsdTicks` (when trustworthy) | `usd = ticks / 1e10` (same as Grok Build) |
+| **2** | `prices.json` from [docs.x.ai pricing](https://docs.x.ai/developers/pricing) | uncached×in + cached×cache + out×out per 1M — **not** used if incomplete/partial |
 
-`cost_source`: `server_ticks` | `price_table` | `mixed_or_price_table`.
+Fail-closed (matches Grok Build `scrub_untrustworthy_costs`): if wire has `usageIsIncomplete` or `costIsPartial`, **drop cost** for that turn (tokens still count). Absence of $ means untrusted, not free.
+
+`cost_source`: `server_ticks` | `server_ticks_partial_window` | `price_table` | `mixed_or_price_table` | `scrubbed_untrustworthy`.
 
 ### Fallback rates (short context &lt; 200k), USD / 1M tokens
 
@@ -212,6 +223,8 @@ Long context (≥ 200k): 2× those rates. Aliases live in `prices.json`.
 - Not an invoice or official billing UI  
 - Fallback estimates can diverge from true charges  
 - Incomplete sessions under-count until `turn_completed` is written  
+- Subscription **%** covers Chat / Imagine / Voice / Build; local **$** is Build CLI sessions only  
+
 
 ---
 

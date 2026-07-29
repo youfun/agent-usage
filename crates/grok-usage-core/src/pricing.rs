@@ -5,7 +5,10 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Server cost scale: 1 USD = 10^10 ticks (matches Grok Build).
+/// Server cost scale: 1 USD = 10^10 ticks.
+///
+/// Matches Grok Build `USD_TICKS_PER_USD` in
+/// `xai-grok-shell::extensions::notification` (see `docs/UPSTREAM.md`).
 pub const USD_TICKS_PER_USD: f64 = 1e10;
 
 pub fn ticks_to_usd(ticks: i64) -> f64 {

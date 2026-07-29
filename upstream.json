@@ -1,0 +1,28 @@
+{
+  "repo": "https://github.com/xai-org/grok-build",
+  "commit": "b189869b7755d2b482969acf6c92da3ecfeffd36",
+  "commitShort": "b189869",
+  "commitSubject": "Publish harness and TUI open-source",
+  "verifiedDate": "2026-07-28",
+  "docs": "docs/UPSTREAM.md",
+  "paths": [
+    "crates/codegen/xai-chat-state/src/usage.rs",
+    "crates/codegen/xai-chat-state/src/actor/mutations.rs",
+    "crates/codegen/xai-chat-state/src/actor/state.rs",
+    "crates/codegen/xai-grok-shell/src/extensions/notification.rs",
+    "crates/codegen/xai-grok-shell/src/session/turn_completion.rs",
+    "crates/codegen/xai-grok-shell/src/session/acp_session_impl/turn_end.rs",
+    "crates/codegen/xai-grok-shell/src/session/acp_session_impl/turn.rs",
+    "crates/codegen/xai-grok-sampling-types/src/conversation.rs",
+    "crates/codegen/xai-grok-sampler/src/client.rs"
+  ],
+  "invariants": [
+    "TurnCompleted.usage is frozen prompt_usage for that user turn, not session cumulative",
+    "prompt_usage is cleared on IncrementPromptIndex",
+    "session_usage is in-memory only and not persisted to updates.jsonl",
+    "USD_TICKS_PER_USD = 1e10",
+    "ACP inputTokens is full prompt including cache reads",
+    "costUsdTicks scrubbed when usageIsIncomplete or costIsPartial"
+  ],
+  "notes": "First public OSS drop. grok-usage sums every turn_completed.usage in the time window."
+}

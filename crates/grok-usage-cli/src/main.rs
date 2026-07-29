@@ -166,7 +166,16 @@ fn print_token_window(win: &TokenWindow) {
     match (tot.cost_usd, &tot.cost_source) {
         (Some(c), Some(src)) => println!("  cost: {}  ({src})", format_usd(c)),
         (Some(c), None) => println!("  cost: {}", format_usd(c)),
+        (None, Some(src)) if src == "scrubbed_untrustworthy" => {
+            println!("  cost: —  (scrubbed incomplete/partial)");
+        }
         _ => println!("  cost: (unknown)"),
+    }
+    if t.turns_cost_scrubbed > 0 {
+        println!(
+            "  cost_scrubbed_turns: {}  (usageIsIncomplete/costIsPartial)",
+            t.turns_cost_scrubbed
+        );
     }
     if !t.by_model.is_empty() {
         println!("  by model:");

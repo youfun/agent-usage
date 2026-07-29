@@ -210,6 +210,7 @@ pub fn collect_snapshot(opts: &CollectOptions) -> Result<Snapshot, SnapshotError
         for (id, label, since, until) in windows {
             let scan = ScanOptions {
                 since,
+                until,
                 cache_path: cache_path.clone(),
             };
             match scan_sessions(&paths.sessions_dir, &prices, &scan) {

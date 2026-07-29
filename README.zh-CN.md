@@ -20,11 +20,17 @@ crates/
   grok-usage-tray/   # 菜单栏下拉
 scripts/
   package-macos-app.sh   # 打 .app 并安装到「应用程序」
+  check-upstream-usage.sh  # 对照开源 Grok Build pin 做 usage 路径 diff
+docs/
+  UPSTREAM.md        # 与 xai-org/grok-build 的概念映射 + 源码超链接
+upstream.json        # 已核对的 commit SHA（usage 语义）
 prices.json          # API 兜底单价（编译期嵌入）
 LICENSE              # MIT
 ```
 
 非 xAI 官方产品。
+
+**上游追踪：** 用量还原逻辑锚定开源 [xai-org/grok-build](https://github.com/xai-org/grok-build)。文件级超链接与 CLI 更新后如何重核，见 [docs/UPSTREAM.md](docs/UPSTREAM.md)。
 
 ---
 
@@ -163,11 +169,13 @@ open -a "Grok Usage"
 
 ```text
 ~/.grok/auth.json  ──►  billing 鉴权
-~/.grok/sessions/**/updates.jsonl  ──►  每会话最后一次 turn_completed.usage
+~/.grok/sessions/**/updates.jsonl  ──►  累加每一次 turn_completed.usage（按 turn，非会话累计）
 prices.json（兜底）  ──►  仅当缺少 costUsdTicks
 ```
 
 不注入 Grok 进程。每次采集重新拉 billing + 扫会话（带磁盘缓存）。
+
+**重要：** Grok Build 在每次 `turn_completed` 上写的 `usage` 是**当次用户 prompt 的冻结账单**（`prompt_usage`），不是会话累计（`session_usage` 只在内存）。本工具对时间窗内（今日 / 周期 / 本月）的所有 turn 求和。若只取最后一次 turn，多轮会话会严重少计。源码对照见 [docs/UPSTREAM.md](docs/UPSTREAM.md)。
 
 ### 会话缓存
 
@@ -175,7 +183,8 @@ prices.json（兜底）  ──►  仅当缺少 costUsdTicks
 |----|------|
 | 路径 | `~/.grok/usage-cache/sessions.json` |
 | 键 | `updates.jsonl` 绝对路径 |
-| 失效 | `mtime` + `size` 变化 |
+| 值 | 按 turn 的 usage 列表（缓存 v3） |
+| 失效 | `mtime` + `size` 变化，或缓存版本不匹配 |
 | 关闭 | `--no-cache` |
 
 ---
@@ -188,10 +197,12 @@ prices.json（兜底）  ──►  仅当缺少 costUsdTicks
 
 | 优先级 | 来源 | 公式 |
 |--------|------|------|
-| **1** | 会话 `costUsdTicks` | `usd = ticks / 1e10`（与 Grok Build 一致） |
-| **2** | `prices.json`（[官方定价](https://docs.x.ai/developers/pricing)） | 未缓存 in + cached + out，按每百万 token |
+| **1** | 会话 `costUsdTicks`（可信时） | `usd = ticks / 1e10`（与 Grok Build 一致） |
+| **2** | `prices.json`（[官方定价](https://docs.x.ai/developers/pricing)） | 未缓存 in + cached + out — **incomplete/partial 时不用** |
 
-`cost_source`：`server_ticks` | `price_table` | `mixed_or_price_table`。
+Fail-closed（对齐官方 `scrub_untrustworthy_costs`）：wire 带 `usageIsIncomplete` 或 `costIsPartial` 时**丢弃该 turn 费用**（token 仍计）。没有 $ 表示不可信，不是免费。
+
+`cost_source`：`server_ticks` | `server_ticks_partial_window` | `price_table` | `mixed_or_price_table` | `scrubbed_untrustworthy`。
 
 ### 兜底单价（短上下文 &lt; 200k，USD / 1M tokens）
 
@@ -212,6 +223,8 @@ prices.json（兜底）  ──►  仅当缺少 costUsdTicks
 - 非官方账单 / 发票  
 - 兜底估价可能与真实扣费有偏差  
 - 未写入 `turn_completed` 的会话会少计  
+- 订阅 **%** 覆盖 Chat / Imagine / Voice / Build；本地 **$** 只统计 Build CLI 会话  
+
 
 ---
 

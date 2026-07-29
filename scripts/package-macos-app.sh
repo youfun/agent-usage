@@ -9,7 +9,7 @@ APP_DIR="${ROOT}/dist/${APP_NAME}.app"
 BIN_SRC="${ROOT}/target/release/grok-usage-tray"
 ICNS="${ROOT}/crates/grok-usage-tray/assets/AppIcon.icns"
 BUNDLE_ID="dev.selftool.grok-usage"
-VERSION="0.1.0"
+VERSION="0.1.1"
 
 cd "${ROOT}"
 echo "==> cargo build --release -p grok-usage-tray"
