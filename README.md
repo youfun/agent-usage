@@ -19,7 +19,7 @@ crates/
   grok-usage-cli/    # `grok-usage` binary
   grok-usage-tray/   # menu bar dropdown
 scripts/
-  package-macos-app.sh   # build .app + install to Applications
+  package-macos-app.sh   # build .app + install to ~/Applications
   check-upstream-usage.sh  # diff usage code vs open-source Grok Build pin
 docs/
   UPSTREAM.md        # concept map + GitHub permalinks into xai-org/grok-build
@@ -94,9 +94,8 @@ What the script does:
    - `Contents/Resources/AppIcon.icns` ← tray assets  
    - `Contents/Info.plist` (`LSUIElement=true` menu-bar agent, bundle id `dev.selftool.grok-usage`)
 3. Ad-hoc `codesign --sign -` for local use
-4. Install copies (overwrite if present):
-   - `~/Applications/Grok Usage.app`
-   - `/Applications/Grok Usage.app` (only if writable)
+4. Install (overwrite if present): **`~/Applications/Grok Usage.app` only**  
+   (personal menu-bar app — not copied into system `/Applications`)
 
 ### Manual steps (same result)
 
@@ -119,22 +118,19 @@ cp crates/grok-usage-tray/assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.i
 codesign --force --deep --sign - "$APP"
 
 cp -R "$APP" "$HOME/Applications/"
-# optional system-wide:
-# cp -R "$APP" /Applications/
 ```
 
 ### Launch after packaging
 
 ```bash
-open -a "Grok Usage"
-# or double-click from Finder → Applications
+open "$HOME/Applications/Grok Usage.app"
+# or: open -a "Grok Usage"
 ```
 
 | Path | Role |
 |------|------|
 | `dist/Grok Usage.app` | Build output in the repo |
-| `~/Applications/Grok Usage.app` | Per-user install |
-| `/Applications/Grok Usage.app` | System Applications (if installed) |
+| `~/Applications/Grok Usage.app` | **Only** install location (per-user) |
 
 Notes:
 

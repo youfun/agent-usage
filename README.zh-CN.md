@@ -19,7 +19,7 @@ crates/
   grok-usage-cli/    # `grok-usage` 命令行
   grok-usage-tray/   # 菜单栏下拉
 scripts/
-  package-macos-app.sh   # 打 .app 并安装到「应用程序」
+  package-macos-app.sh   # 打 .app 并安装到 ~/Applications
   check-upstream-usage.sh  # 对照开源 Grok Build pin 做 usage 路径 diff
 docs/
   UPSTREAM.md        # 与 xai-org/grok-build 的概念映射 + 源码超链接
@@ -94,9 +94,8 @@ chmod +x scripts/package-macos-app.sh
    - `Contents/Resources/AppIcon.icns` ← 图标  
    - `Contents/Info.plist`（`LSUIElement=true` 菜单栏 Agent，Bundle ID `dev.selftool.grok-usage`）
 3. 本地 ad-hoc 签名：`codesign --sign -`
-4. 安装（覆盖旧版）：
-   - `~/Applications/Grok Usage.app`
-   - `/Applications/Grok Usage.app`（目录可写时）
+4. 安装（覆盖旧版）：**仅** `~/Applications/Grok Usage.app`  
+   （个人菜单栏工具，不写入系统 `/Applications`）
 
 ### 手动打包（与脚本等价）
 
@@ -119,22 +118,19 @@ cp crates/grok-usage-tray/assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.i
 codesign --force --deep --sign - "$APP"
 
 cp -R "$APP" "$HOME/Applications/"
-# 可选系统级：
-# cp -R "$APP" /Applications/
 ```
 
 ### 打包后启动
 
 ```bash
-open -a "Grok Usage"
-# 或在 Finder →「应用程序」中双击 Grok Usage
+open "$HOME/Applications/Grok Usage.app"
+# 或: open -a "Grok Usage"
 ```
 
 | 路径 | 说明 |
 |------|------|
 | `dist/Grok Usage.app` | 仓库内构建产物 |
-| `~/Applications/Grok Usage.app` | 用户级安装 |
-| `/Applications/Grok Usage.app` | 系统「应用程序」（若已安装） |
+| `~/Applications/Grok Usage.app` | **唯一**安装位置（用户级） |
 
 说明：
 

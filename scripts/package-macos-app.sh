@@ -74,13 +74,14 @@ install_copy() {
   echo "installed: ${dest}"
 }
 
-# User Applications always; /Applications if writable
+# Single install location: per-user Applications (no /Applications copy).
+# ~/Applications is the right default for a personal menu-bar utility:
+# no admin rights, no multi-user pollution, Launch Services still finds it.
 install_copy "${HOME}/Applications/${APP_NAME}.app"
-if [ -w /Applications ] 2>/dev/null; then
-  install_copy "/Applications/${APP_NAME}.app"
-fi
 
 echo ""
 echo "Done. Bundle: ${APP_DIR}"
-echo "Launch: open -a \"${APP_NAME}\""
+echo "Installed: ${HOME}/Applications/${APP_NAME}.app"
+echo "Launch: open \"${HOME}/Applications/${APP_NAME}.app\""
 echo "Note: login item is NOT configured (no auto-start)."
+echo "Note: only one install path — not copied to /Applications."
