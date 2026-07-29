@@ -4,10 +4,13 @@
 //! `mtime_ms` + `size` so we never serve stale totals after Grok appends.
 //!
 //! Cache stores **per-turn** rows (v2+). Time windows are applied at scan time.
+//!
+//! Same file also holds optional tray UI prefs (`uiLocale`) so we do not invent
+//! a second storage path under `~/.grok`.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter};
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -16,7 +19,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::sessions::{SessionSnapshot, TurnUsage};
 
-/// Bump when on-disk shape changes (invalidates old caches).
+/// Bump when on-disk shape changes (invalidates session entries).
+/// UI prefs (`uiLocale`) are preserved across version bumps when possible.
 pub const CACHE_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,6 +30,10 @@ pub struct SessionCacheFile {
     /// Absolute path string → entry.
     #[serde(default)]
     pub sessions: BTreeMap<String, CachedSession>,
+    /// Tray UI locale override: `"en"` | `"zh"` | `"ja"`.
+    /// Absent / `None` → follow system language until the user switches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_locale: Option<String>,
 }
 
 impl Default for SessionCacheFile {
@@ -33,6 +41,7 @@ impl Default for SessionCacheFile {
         Self {
             version: CACHE_VERSION,
             sessions: BTreeMap::new(),
+            ui_locale: None,
         }
     }
 }
@@ -56,19 +65,37 @@ pub struct CacheStats {
 
 impl SessionCacheFile {
     pub fn load(path: &Path) -> Self {
-        let Ok(file) = File::open(path) else {
-            return Self {
-                version: CACHE_VERSION,
-                sessions: BTreeMap::new(),
-            };
+        let Ok(raw) = fs::read_to_string(path) else {
+            return Self::default();
         };
-        let reader = BufReader::new(file);
-        match serde_json::from_reader::<_, SessionCacheFile>(reader) {
-            Ok(c) if c.version == CACHE_VERSION => c,
-            // v1 stored last-turn-only totals; force full reparse.
-            _ => Self {
+        // Always try to keep uiLocale even when session payload is stale/invalid.
+        let preserved_locale = serde_json::from_str::<serde_json::Value>(&raw)
+            .ok()
+            .and_then(|v| {
+                v.get("uiLocale")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string())
+            });
+
+        match serde_json::from_str::<SessionCacheFile>(&raw) {
+            Ok(mut c) if c.version == CACHE_VERSION => {
+                if c.ui_locale.is_none() {
+                    c.ui_locale = preserved_locale;
+                }
+                c
+            }
+            Ok(c) => {
+                // Session entries obsolete; keep UI prefs.
+                Self {
+                    version: CACHE_VERSION,
+                    sessions: BTreeMap::new(),
+                    ui_locale: c.ui_locale.or(preserved_locale),
+                }
+            }
+            Err(_) => Self {
                 version: CACHE_VERSION,
                 sessions: BTreeMap::new(),
+                ui_locale: preserved_locale,
             },
         }
     }
@@ -121,6 +148,18 @@ impl SessionCacheFile {
     }
 }
 
+/// Read tray UI locale from the existing usage-cache file (no extra path).
+pub fn load_ui_locale(cache_path: &Path) -> Option<String> {
+    SessionCacheFile::load(cache_path).ui_locale
+}
+
+/// Persist tray UI locale into the same usage-cache file (preserves sessions).
+pub fn save_ui_locale(cache_path: &Path, locale: &str) -> std::io::Result<()> {
+    let mut cache = SessionCacheFile::load(cache_path);
+    cache.ui_locale = Some(locale.to_string());
+    cache.save(cache_path)
+}
+
 fn path_key(path: &Path) -> String {
     // Prefer canonical absolute path for stable keys across runs.
     fs::canonicalize(path)
@@ -140,4 +179,46 @@ pub fn file_fingerprint(path: &Path) -> std::io::Result<(u64, u64)> {
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
     Ok((mtime_ms, size))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn ui_locale_survives_version_mismatch() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("sessions.json");
+        fs::write(
+            &path,
+            r#"{"version":1,"sessions":{},"uiLocale":"ja"}"#,
+        )
+        .unwrap();
+        let c = SessionCacheFile::load(&path);
+        assert_eq!(c.version, CACHE_VERSION);
+        assert!(c.sessions.is_empty());
+        assert_eq!(c.ui_locale.as_deref(), Some("ja"));
+    }
+
+    #[test]
+    fn save_ui_locale_preserves_sessions() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("sessions.json");
+        let mut c = SessionCacheFile::default();
+        c.sessions.insert(
+            "/tmp/x".into(),
+            CachedSession {
+                mtime_ms: 1,
+                size: 2,
+                last_ts: None,
+                turns: vec![],
+            },
+        );
+        c.save(&path).unwrap();
+        save_ui_locale(&path, "zh").unwrap();
+        let again = SessionCacheFile::load(&path);
+        assert_eq!(again.ui_locale.as_deref(), Some("zh"));
+        assert!(again.sessions.contains_key("/tmp/x"));
+    }
 }

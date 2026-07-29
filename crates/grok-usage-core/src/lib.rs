@@ -20,6 +20,9 @@ mod snapshot;
 
 pub use auth::{AuthError, GrokAuth};
 pub use billing::{BillingError, SubscriptionUsage, fetch_subscription};
+pub use cache::{
+    CACHE_VERSION, CacheStats, SessionCacheFile, file_fingerprint, load_ui_locale, save_ui_locale,
+};
 pub use format::{format_token_trio, format_tokens, format_usd};
 pub use paths::{GrokPaths, PathsError};
 pub use pricing::{CostEstimate, PriceTable, PricingError, USD_TICKS_PER_USD, ticks_to_usd};

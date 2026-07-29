@@ -1,17 +1,20 @@
 //! macOS / cross-platform tray shell around `grok-usage-core`.
 //!
 //! Menu bar: subscription percent only.
-//! Dropdown: quota + tokens for reset period / month / today + per-model (period).
+//! Dropdown: quota + tokens + per-model + language (文A · EN/中文/日本語).
+
+mod i18n;
 
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use grok_usage_core::{
-    CollectOptions, Snapshot, TokenWindow, collect_snapshot, format_token_trio, format_tokens,
-    format_usd,
+    CollectOptions, GrokPaths, Snapshot, TokenWindow, collect_snapshot, format_token_trio,
+    format_tokens, format_usd, load_ui_locale, save_ui_locale,
 };
-use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use i18n::{LANG_MENU_MARK, Locale};
+use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -21,10 +24,19 @@ use winit::window::WindowId;
 const REFRESH_SECS: u64 = 60;
 const MAX_MODEL_ROWS: usize = 12;
 
+/// Stable menu ids — muda's `MenuEvent::set_event_handler` uses OnceCell and
+/// only installs **once**, so item ids must not change across menu rebuilds.
+const ID_REFRESH: &str = "grok-usage.refresh";
+const ID_QUIT: &str = "grok-usage.quit";
+const ID_LANG_EN: &str = "grok-usage.lang.en";
+const ID_LANG_ZH: &str = "grok-usage.lang.zh";
+const ID_LANG_JA: &str = "grok-usage.lang.ja";
+
 enum AppEvent {
     Snapshot(Result<Snapshot, String>),
     MenuRefresh,
     MenuQuit,
+    MenuLocale(Locale),
 }
 
 struct App {
@@ -33,18 +45,24 @@ struct App {
     rx: mpsc::Receiver<AppEvent>,
     last_refresh: Instant,
     collecting: bool,
+    locale: Locale,
+    last_result: Option<Result<Snapshot, String>>,
 }
 
 impl App {
     fn new(_event_loop: &EventLoop<AppEvent>) -> Self {
+        let locale = load_saved_or_system_locale();
         let (tx, rx) = mpsc::channel();
-        let (menu, refresh, quit) = build_loading_menu();
-        bind_menu_actions(tx.clone(), refresh, quit);
+        // Install once with stable ids (see ID_* constants).
+        install_menu_event_handler(tx.clone());
+
+        let menu = build_loading_menu(locale);
 
         let icon = make_icon();
+        let t = locale.text();
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip("Grok Usage")
+            .with_tooltip(t.app_name)
             .with_title("…")
             .with_icon(icon)
             .build()
@@ -56,6 +74,8 @@ impl App {
             rx,
             last_refresh: Instant::now() - Duration::from_secs(REFRESH_SECS),
             collecting: false,
+            locale,
+            last_result: None,
         }
     }
 
@@ -79,25 +99,44 @@ impl App {
         });
     }
 
+    fn set_locale(&mut self, locale: Locale) {
+        if self.locale == locale {
+            return;
+        }
+        self.locale = locale;
+        persist_locale(locale);
+        // Rebuild menu immediately from last snapshot (or loading/error shell).
+        self.rebuild_menu();
+    }
+
     fn apply_snapshot(&mut self, result: Result<Snapshot, String>) {
         self.collecting = false;
         self.last_refresh = Instant::now();
+        self.last_result = Some(result);
+        self.rebuild_menu();
+    }
 
-        let (menu, refresh, quit) = match &result {
-            Ok(snap) => build_snapshot_menu(snap),
-            Err(e) => build_error_menu(e),
+    fn rebuild_menu(&mut self) {
+        let locale = self.locale;
+        let menu = match &self.last_result {
+            Some(Ok(snap)) => build_snapshot_menu(snap, locale),
+            Some(Err(e)) => build_error_menu(e, locale),
+            None => build_loading_menu(locale),
         };
-        bind_menu_actions(self.tx.clone(), refresh, quit);
 
         if let Some(tray) = &self.tray {
-            match &result {
-                Ok(snap) => {
+            match &self.last_result {
+                Some(Ok(snap)) => {
                     let _ = tray.set_title(Some(snap.menu_title()));
-                    let tip = tooltip_for(snap);
-                    let _ = tray.set_tooltip(Some(tip));
+                    let _ = tray.set_tooltip(Some(tooltip_for(snap, locale)));
                 }
-                Err(_) => {
+                Some(Err(_)) => {
                     let _ = tray.set_title(Some("?%"));
+                    let _ = tray.set_tooltip(Some(locale.text().app_name));
+                }
+                None => {
+                    let _ = tray.set_title(Some("…"));
+                    let _ = tray.set_tooltip(Some(locale.text().app_name));
                 }
             }
             let _ = tray.set_menu(Some(Box::new(menu)));
@@ -105,95 +144,143 @@ impl App {
     }
 }
 
-fn tooltip_for(snap: &Snapshot) -> String {
+fn cache_path() -> Option<std::path::PathBuf> {
+    GrokPaths::resolve().ok().map(|p| p.usage_cache)
+}
+
+fn load_saved_or_system_locale() -> Locale {
+    let saved = cache_path().and_then(|p| load_ui_locale(&p));
+    Locale::resolve(saved.as_deref())
+}
+
+fn persist_locale(locale: Locale) {
+    if let Some(path) = cache_path() {
+        if let Err(e) = save_ui_locale(&path, locale.code()) {
+            tracing::warn!(error = %e, "failed to save uiLocale");
+        }
+    }
+}
+
+fn tooltip_for(snap: &Snapshot, locale: Locale) -> String {
+    let t = locale.text();
     let mut lines = vec![
-        "Grok Usage".into(),
-        format!("Last update: {}", snap.updated_at_local()),
+        t.app_name.into(),
+        format!("{}: {}", t.last_update, snap.updated_at_local()),
     ];
     if let Some(s) = &snap.subscription {
         if let Some(p) = s.percent {
-            lines.push(format!("Quota: {p:.0}%"));
+            lines.push(format!("{}: {p:.0}%", t.quota));
         }
         if let Some(end) = &s.period_end {
-            lines.push(format!("Resets: {end}"));
+            lines.push(format!("{}: {end}", t.resets));
         }
     }
     if let Some(w) = &snap.tokens_period {
         if let Some(c) = w.totals.totals.cost_usd {
-            lines.push(format!("Period cost: {}", format_usd(c)));
+            lines.push(format!("{}: {}", t.period_cost, format_usd(c)));
         }
     }
     if let Some(w) = &snap.tokens_month {
         if let Some(c) = w.totals.totals.cost_usd {
-            lines.push(format!("Month cost: {}", format_usd(c)));
+            lines.push(format!("{}: {}", t.month_cost, format_usd(c)));
         }
     }
-    lines.push(format!("(auto-refresh ~{REFRESH_SECS}s)"));
+    lines.push(format!("({} ~{REFRESH_SECS}s)", t.auto_refresh));
     lines.join("\n")
 }
 
-fn bind_menu_actions(tx: mpsc::Sender<AppEvent>, refresh: MenuItem, quit: MenuItem) {
-    let refresh_id = refresh.id().clone();
-    let quit_id = quit.id().clone();
-    let _keep = (refresh, quit);
+/// Install menu click handler once. muda's handler is OnceCell — do not rebind.
+fn install_menu_event_handler(tx: mpsc::Sender<AppEvent>) {
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-        if event.id == refresh_id {
-            let _ = tx.send(AppEvent::MenuRefresh);
-        } else if event.id == quit_id {
-            let _ = tx.send(AppEvent::MenuQuit);
+        let id = event.id.as_ref();
+        let msg = match id {
+            ID_REFRESH => Some(AppEvent::MenuRefresh),
+            ID_QUIT => Some(AppEvent::MenuQuit),
+            ID_LANG_EN => Some(AppEvent::MenuLocale(Locale::En)),
+            ID_LANG_ZH => Some(AppEvent::MenuLocale(Locale::Zh)),
+            ID_LANG_JA => Some(AppEvent::MenuLocale(Locale::Ja)),
+            _ => None,
+        };
+        if let Some(msg) = msg {
+            let _ = tx.send(msg);
         }
     }));
 }
 
-fn build_loading_menu() -> (Menu, MenuItem, MenuItem) {
-    let menu = Menu::new();
-    let loading = MenuItem::new("Loading…", false, None);
-    let refresh = MenuItem::new("Refresh", true, None);
-    let quit = MenuItem::new("Quit", true, None);
-    let _ = menu.append(&loading);
-    let _ = menu.append(&PredefinedMenuItem::separator());
-    let _ = menu.append(&refresh);
-    let _ = menu.append(&quit);
-    (menu, refresh, quit)
+/// Radio-style language row: only the active locale gets a leading mark.
+fn lang_item_label(locale: Locale, item: Locale) -> String {
+    if locale == item {
+        format!("✓  {}", item.endonym())
+    } else {
+        format!("    {}", item.endonym())
+    }
 }
 
-fn build_error_menu(err: &str) -> (Menu, MenuItem, MenuItem) {
+fn language_submenu(locale: Locale) -> Submenu {
+    // 文A only — script mark, not a flag.
+    let sub = Submenu::new(LANG_MENU_MARK, true);
+    let en = MenuItem::with_id(ID_LANG_EN, lang_item_label(locale, Locale::En), true, None);
+    let zh = MenuItem::with_id(ID_LANG_ZH, lang_item_label(locale, Locale::Zh), true, None);
+    let ja = MenuItem::with_id(ID_LANG_JA, lang_item_label(locale, Locale::Ja), true, None);
+    let _ = sub.append(&en);
+    let _ = sub.append(&zh);
+    let _ = sub.append(&ja);
+    sub
+}
+
+fn append_actions(menu: &Menu, locale: Locale) {
+    let t = locale.text();
+    let _ = menu.append(&language_submenu(locale));
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let _ = menu.append(&MenuItem::with_id(ID_REFRESH, t.refresh, true, None));
+    let _ = menu.append(&MenuItem::with_id(ID_QUIT, t.quit, true, None));
+}
+
+fn build_loading_menu(locale: Locale) -> Menu {
+    let t = locale.text();
     let menu = Menu::new();
-    let title = MenuItem::new("Error", false, None);
-    let detail = MenuItem::new(format!("  {}", truncate(err, 60)), false, None);
-    let updated = MenuItem::new(
+    let _ = menu.append(&MenuItem::new(t.loading, false, None));
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    append_actions(&menu, locale);
+    menu
+}
+
+fn build_error_menu(err: &str, locale: Locale) -> Menu {
+    let t = locale.text();
+    let menu = Menu::new();
+    let _ = menu.append(&MenuItem::new(t.error, false, None));
+    let _ = menu.append(&MenuItem::new(format!("  {}", truncate(err, 60)), false, None));
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let _ = menu.append(&MenuItem::new(
         format!(
-            "Last update: {} (failed)",
+            "{}: {}",
+            t.last_update_failed,
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
         ),
         false,
         None,
-    );
-    let refresh = MenuItem::new("Refresh", true, None);
-    let quit = MenuItem::new("Quit", true, None);
-    let _ = menu.append(&title);
-    let _ = menu.append(&detail);
+    ));
     let _ = menu.append(&PredefinedMenuItem::separator());
-    let _ = menu.append(&updated);
-    let _ = menu.append(&PredefinedMenuItem::separator());
-    let _ = menu.append(&refresh);
-    let _ = menu.append(&quit);
-    (menu, refresh, quit)
+    append_actions(&menu, locale);
+    menu
 }
 
-fn append_window_summary(menu: &Menu, win: &TokenWindow) {
-    let t = &win.totals.totals;
-    let cost = t.cost_usd.map(format_usd).unwrap_or_else(|| "—".into());
-    let _ = menu.append(&MenuItem::new(
-        format!("{} · {cost}", win.label),
-        false,
-        None,
-    ));
-    // Compact SI token units (11.4M / 84.2K) — same style as LLM dashboards.
+fn append_window_summary(menu: &Menu, win: &TokenWindow, locale: Locale) {
+    let t = locale.text();
+    let label = locale.window_label(&win.id, &win.label);
+    let cost = win
+        .totals
+        .totals
+        .cost_usd
+        .map(format_usd)
+        .unwrap_or_else(|| "—".into());
+    let tot = &win.totals.totals;
+    let _ = menu.append(&MenuItem::new(format!("{label} · {cost}"), false, None));
     let _ = menu.append(&MenuItem::new(
         format!(
-            "  {} · sess={}",
-            format_token_trio(t.input_tokens, t.output_tokens, t.cached_read_tokens),
+            "  {} · {}={}",
+            format_token_trio(tot.input_tokens, tot.output_tokens, tot.cached_read_tokens),
+            t.sess,
             win.totals.sessions
         ),
         false,
@@ -201,18 +288,20 @@ fn append_window_summary(menu: &Menu, win: &TokenWindow) {
     ));
 }
 
-fn append_by_model(menu: &Menu, win: &TokenWindow) {
-    let t = &win.totals;
-    if t.by_model.is_empty() {
-        let _ = menu.append(&MenuItem::new("By model: (none)", false, None));
+fn append_by_model(menu: &Menu, win: &TokenWindow, locale: Locale) {
+    let t = locale.text();
+    let by = &win.totals;
+    if by.by_model.is_empty() {
+        let _ = menu.append(&MenuItem::new(t.by_model_none, false, None));
         return;
     }
+    let label = locale.window_label(&win.id, &win.label);
     let _ = menu.append(&MenuItem::new(
-        format!("By model · {} ({}):", win.label, t.by_model.len()),
+        format!("{} · {} ({}):", t.by_model, label, by.by_model.len()),
         false,
         None,
     ));
-    let mut rows: Vec<_> = t.by_model.iter().collect();
+    let mut rows: Vec<_> = by.by_model.iter().collect();
     rows.sort_by(|a, b| {
         let ca = a.1.cost_usd.unwrap_or(0.0);
         let cb = b.1.cost_usd.unwrap_or(0.0);
@@ -222,22 +311,23 @@ fn append_by_model(menu: &Menu, win: &TokenWindow) {
     });
     for (i, (model, b)) in rows.into_iter().enumerate() {
         if i >= MAX_MODEL_ROWS {
-            let more = t.by_model.len().saturating_sub(MAX_MODEL_ROWS);
-            let _ = menu.append(&MenuItem::new(format!("  … +{more} more"), false, None));
+            let more = by.by_model.len().saturating_sub(MAX_MODEL_ROWS);
+            let _ = menu.append(&MenuItem::new(
+                format!("  … +{more} {}", t.more),
+                false,
+                None,
+            ));
             break;
         }
         let cost = b.cost_usd.map(format_usd).unwrap_or_else(|| "—".into());
         let name = short_model_name(model);
-        let _ = menu.append(&MenuItem::new(
-            format!("  {name} · {cost}"),
-            false,
-            None,
-        ));
+        let _ = menu.append(&MenuItem::new(format!("  {name} · {cost}"), false, None));
         let _ = menu.append(&MenuItem::new(
             format!(
-                "    {} · {} calls",
+                "    {} · {} {}",
                 format_token_trio(b.input_tokens, b.output_tokens, b.cached_read_tokens),
-                format_tokens(b.model_calls)
+                format_tokens(b.model_calls),
+                t.calls
             ),
             false,
             None,
@@ -245,23 +335,20 @@ fn append_by_model(menu: &Menu, win: &TokenWindow) {
     }
 }
 
-fn build_snapshot_menu(snap: &Snapshot) -> (Menu, MenuItem, MenuItem) {
+fn build_snapshot_menu(snap: &Snapshot, locale: Locale) -> Menu {
+    let t = locale.text();
     let menu = Menu::new();
 
-    // --- Subscription / reset ---
     if let Some(s) = &snap.subscription {
         let pct = s
             .percent
             .map(|p| format!("{p:.1}%"))
             .unwrap_or_else(|| "—".into());
-        let _ = menu.append(&MenuItem::new(
-            format!("{}: {pct}", s.label),
-            false,
-            None,
-        ));
+        let label = locale.subscription_label(&s.label);
+        let _ = menu.append(&MenuItem::new(format!("{label}: {pct}"), false, None));
         if let Some(end) = &s.period_end {
             let _ = menu.append(&MenuItem::new(
-                format!("  reset {}", short_ts(end)),
+                format!("  {} {}", t.reset, short_ts(end)),
                 false,
                 None,
             ));
@@ -270,64 +357,57 @@ fn build_snapshot_menu(snap: &Snapshot) -> (Menu, MenuItem, MenuItem) {
             let _ = menu.append(&MenuItem::new(format!("  {tier}"), false, None));
         }
     } else if let Some(err) = &snap.subscription_error {
-        let _ = menu.append(&MenuItem::new("Subscription: error", false, None));
+        let _ = menu.append(&MenuItem::new(t.subscription_error, false, None));
         let _ = menu.append(&MenuItem::new(
             format!("  {}", truncate(err, 60)),
             false,
             None,
         ));
     } else {
-        let _ = menu.append(&MenuItem::new("Subscription: —", false, None));
+        let _ = menu.append(&MenuItem::new(t.subscription_none, false, None));
     }
 
     let _ = menu.append(&PredefinedMenuItem::separator());
 
-    // --- Token windows: period → month → today ---
     if let Some(w) = &snap.tokens_period {
-        append_window_summary(&menu, w);
+        append_window_summary(&menu, w, locale);
     }
     if let Some(w) = &snap.tokens_month {
-        append_window_summary(&menu, w);
+        append_window_summary(&menu, w, locale);
     }
     if let Some(w) = &snap.tokens_today {
-        append_window_summary(&menu, w);
+        append_window_summary(&menu, w, locale);
     }
     if snap.tokens_period.is_none() && snap.tokens_month.is_none() && snap.tokens_today.is_none() {
         if let Some(err) = &snap.tokens_error {
-            let _ = menu.append(&MenuItem::new("Tokens: error", false, None));
+            let _ = menu.append(&MenuItem::new(t.tokens_error, false, None));
             let _ = menu.append(&MenuItem::new(
                 format!("  {}", truncate(err, 60)),
                 false,
                 None,
             ));
         } else {
-            let _ = menu.append(&MenuItem::new("Tokens: —", false, None));
+            let _ = menu.append(&MenuItem::new(t.tokens_none, false, None));
         }
     }
 
-    // Per-model for **reset period** (matches weekly quota)
     if let Some(w) = &snap.tokens_period {
         let _ = menu.append(&PredefinedMenuItem::separator());
-        append_by_model(&menu, w);
+        append_by_model(&menu, w, locale);
     }
 
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&MenuItem::new(
-        format!("Last update: {}", snap.updated_at_local()),
+        format!("{}: {}", t.last_update, snap.updated_at_local()),
         false,
         None,
     ));
     let _ = menu.append(&PredefinedMenuItem::separator());
-
-    let refresh = MenuItem::new("Refresh", true, None);
-    let quit = MenuItem::new("Quit", true, None);
-    let _ = menu.append(&refresh);
-    let _ = menu.append(&quit);
-    (menu, refresh, quit)
+    append_actions(&menu, locale);
+    menu
 }
 
 fn short_ts(s: &str) -> String {
-    // 2026-08-02T11:58:55.347849+00:00 → 2026-08-02 11:58
     if s.len() >= 16 {
         let d = &s[..10];
         let t = &s[11..16];
@@ -355,6 +435,7 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Snapshot(r) => self.apply_snapshot(r),
             AppEvent::MenuRefresh => self.request_refresh(),
             AppEvent::MenuQuit => event_loop.exit(),
+            AppEvent::MenuLocale(loc) => self.set_locale(loc),
         }
     }
 
@@ -375,6 +456,7 @@ impl ApplicationHandler<AppEvent> for App {
                     event_loop.exit();
                     return;
                 }
+                AppEvent::MenuLocale(loc) => self.set_locale(loc),
             }
         }
 
@@ -398,9 +480,7 @@ fn truncate(s: &str, max: usize) -> String {
 }
 
 /// Menu-bar / tray icon from packaged assets (generated app mark).
-/// Prefers 64px color PNG; falls back to a tiny procedural glyph if decode fails.
 fn make_icon() -> Icon {
-    // Retina-friendly 64×64; tray-icon scales for the status bar.
     const ICON_PNG: &[u8] = include_bytes!("../assets/icon-64.png");
     if let Ok(img) = image::load_from_memory(ICON_PNG) {
         let rgba = img.into_rgba8();
@@ -409,7 +489,6 @@ fn make_icon() -> Icon {
             return icon;
         }
     }
-    // Fallback: mint "G" block (should not normally run).
     let size = 32u32;
     let mut rgba = vec![0u8; (size * size * 4) as usize];
     for y in 0..size {

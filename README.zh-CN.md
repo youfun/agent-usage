@@ -179,9 +179,11 @@ prices.json（兜底）  ──►  仅当缺少 costUsdTicks
 |----|------|
 | 路径 | `~/.grok/usage-cache/sessions.json` |
 | 键 | `updates.jsonl` 绝对路径 |
-| 值 | 按 turn 的 usage 列表（缓存 v3） |
-| 失效 | `mtime` + `size` 变化，或缓存版本不匹配 |
-| 关闭 | `--no-cache` |
+| 值 | 按 turn 的 usage（缓存 v3）+ 可选托盘 `uiLocale` |
+| 失效 | 会话条目：`mtime` + `size` / 版本；**`uiLocale` 在版本升级时会保留** |
+| 关闭 | `--no-cache`（仅强制重扫会话；语言仍写在同一文件） |
+
+托盘语言（EN / 中文 / 日本語）：默认跟系统语言；用 **文A** 菜单切换后写入同一 cache 的 `uiLocale`（不另建存储）。
 
 ---
 

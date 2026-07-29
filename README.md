@@ -179,9 +179,11 @@ No process injection. Each collect re-reads billing + sessions (with disk cache)
 |------|--------|
 | Path | `~/.grok/usage-cache/sessions.json` |
 | Key | Absolute path of `updates.jsonl` |
-| Value | Per-turn usage rows (cache v3) |
-| Invalidate | `mtime` + `size` change, or cache version mismatch |
-| Disable | `--no-cache` |
+| Value | Per-turn usage rows (cache v3) + optional tray `uiLocale` |
+| Invalidate | Session entries: `mtime` + `size` / version; **`uiLocale` is kept** across version bumps |
+| Disable | `--no-cache` (session reparse only; locale still in the same file) |
+
+Tray language (EN / 中文 / 日本語): defaults to the system locale; switching via the **文A** menu writes `uiLocale` into the same cache file (no second store).
 
 ---
 
