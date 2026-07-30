@@ -2,6 +2,11 @@
 /dist
 **/*.rs.bk
 .DS_Store
+.pi/
+.pi-cache/
+.pi-subagents/
 *.swp
+__pycache__/
+*.py[cod]
 .idea/
 .vscode/

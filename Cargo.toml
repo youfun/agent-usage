@@ -1,26 +1,28 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/grok-usage-core",
-    "crates/grok-usage-cli",
-    "crates/grok-usage-tray",
+    "crates/agent-usage-core",
+    "crates/agent-usage-cli",
+    "crates/agent-usage-tray",
 ]
 default-members = [
-    "crates/grok-usage-cli",
-    "crates/grok-usage-tray",
+    "crates/agent-usage-cli",
+    "crates/agent-usage-tray",
 ]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
+rust-version = "1.88"
 license = "MIT"
-repository = "https://github.com/local/grok-usage"
+repository = "https://github.com/youfun/agent-usage"
 authors = ["local"]
 
 [workspace.dependencies]
-grok-usage-core = { path = "crates/grok-usage-core" }
+agent-usage-core = { path = "crates/agent-usage-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+base64 = "0.22"
 thiserror = "2"
 chrono = { version = "0.4", features = ["serde", "clock"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }

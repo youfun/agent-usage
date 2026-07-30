@@ -24,7 +24,7 @@ Update `upstream.json` + this table whenever you re-verify against a newer commi
 
 ---
 
-## Concept map (official → grok-usage)
+## Concept map (official → agent-usage)
 
 | Official concept | Upstream source | Our code |
 |------------------|-----------------|----------|
@@ -115,7 +115,7 @@ python3 - <<'PY'
 # consecutive turn_completed inputTokens should NOT be monotonic session totals
 # (decreases between turns are expected)
 PY
-./target/release/grok-usage status
+./target/release/agent-usage status
 ```
 
 ### 4. Bump the pin
@@ -144,6 +144,6 @@ PY
 |------|------|
 | [`upstream.json`](../upstream.json) | Machine-readable pin |
 | [`scripts/check-upstream-usage.sh`](../scripts/check-upstream-usage.sh) | Diff helper vs pin |
-| `crates/grok-usage-core/src/sessions.rs` | Sum-of-turns reconstruction |
-| `crates/grok-usage-core/src/pricing.rs` | Ticks scale + fallback rates |
-| `crates/grok-usage-core/src/billing.rs` | Subscription weekly % |
+| `crates/agent-usage-core/src/sessions.rs` | Sum-of-turns reconstruction |
+| `crates/agent-usage-core/src/pricing.rs` | Ticks scale + fallback rates |
+| `crates/agent-usage-core/src/billing.rs` | Subscription weekly % |

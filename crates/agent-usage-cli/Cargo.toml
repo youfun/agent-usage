@@ -1,0 +1,18 @@
+[package]
+name = "agent-usage-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "CLI for Grok usage and Codex subscription quota"
+
+[[bin]]
+name = "agent-usage"
+path = "src/main.rs"
+
+[dependencies]
+agent-usage-core = { workspace = true }
+clap = { workspace = true }
+serde_json = { workspace = true }
+tracing-subscriber = { workspace = true }

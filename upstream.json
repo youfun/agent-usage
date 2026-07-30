@@ -24,5 +24,5 @@
     "ACP inputTokens is full prompt including cache reads",
     "costUsdTicks scrubbed when usageIsIncomplete or costIsPartial"
   ],
-  "notes": "First public OSS drop. grok-usage sums every turn_completed.usage in the time window."
+  "notes": "First public OSS drop. agent-usage sums every turn_completed.usage in the time window."
 }

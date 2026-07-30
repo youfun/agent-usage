@@ -25,6 +25,46 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "agent-usage-cli"
+version = "0.2.0"
+dependencies = [
+ "agent-usage-core",
+ "clap",
+ "serde_json",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "agent-usage-core"
+version = "0.2.0"
+dependencies = [
+ "base64",
+ "chrono",
+ "dirs",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.19",
+ "tracing",
+]
+
+[[package]]
+name = "agent-usage-tray"
+version = "0.2.0"
+dependencies = [
+ "agent-usage-core",
+ "chrono",
+ "image",
+ "muda",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+ "tray-icon",
+ "winit",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -929,45 +969,6 @@ dependencies = [
  "glib-sys",
  "libc",
  "system-deps",
-]
-
-[[package]]
-name = "grok-usage-cli"
-version = "0.1.1"
-dependencies = [
- "clap",
- "grok-usage-core",
- "serde_json",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "grok-usage-core"
-version = "0.1.1"
-dependencies = [
- "chrono",
- "dirs",
- "reqwest",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.19",
- "tracing",
-]
-
-[[package]]
-name = "grok-usage-tray"
-version = "0.1.1"
-dependencies = [
- "chrono",
- "grok-usage-core",
- "image",
- "muda",
- "serde_json",
- "tracing",
- "tracing-subscriber",
- "tray-icon",
- "winit",
 ]
 
 [[package]]
