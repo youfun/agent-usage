@@ -2,16 +2,17 @@
 #
 # Trigger:
 #   git tag v0.2.0 && git push origin v0.2.0
-#   or: Actions → Release → Run workflow
+#   or: Actions -> Release -> Run workflow
 name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags:
+      - "v*"
   workflow_dispatch:
     inputs:
       publish:
-        description: "Create/update a GitHub Release (needs a v* tag on this ref)"
+        description: "Create/update a GitHub Release (only when this run is on a v* tag)"
         type: boolean
         default: false
 
@@ -32,10 +33,8 @@ jobs:
         include:
           - os: macos-latest
             artifact: macos-aarch64
-            shell: bash
           - os: windows-latest
             artifact: windows-x64
-            shell: pwsh
 
     steps:
       - name: Checkout
@@ -50,12 +49,12 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-${{ matrix.os }}
-          save-if: ${{ github.ref_type == 'tag' }}
 
       - name: Resolve version
         id: ver
         shell: bash
         run: |
+          set -euo pipefail
           if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == v* ]]; then
             VERSION="${GITHUB_REF_NAME#v}"
           else
@@ -97,24 +96,25 @@ jobs:
           cp -R "dist/Agent Usage.app" "${STAGE}/"
 
           cat > "${STAGE}/README-release.txt" <<EOF
-Agent Usage ${VERSION} (${ARTIFACT})
+          Agent Usage ${VERSION} (${ARTIFACT})
 
-Files:
-  agent-usage          CLI — status / JSON
-  agent-usage-tray     Menu-bar binary (raw)
-  Agent Usage.app      Double-click menu-bar app (ad-hoc signed)
+          Files:
+            agent-usage          CLI
+            agent-usage-tray     Menu-bar binary
+            Agent Usage.app      Double-click menu-bar app (ad-hoc signed)
 
-Install app:
-  cp -R "Agent Usage.app" ~/Applications/
-  open ~/Applications/Agent\ Usage.app
+          Install:
+            cp -R "Agent Usage.app" ~/Applications/
+            open ~/Applications/Agent\ Usage.app
 
-Requirements: macOS 13+, grok login and/or codex login.
-EOF
+          Requirements: macOS 13+, grok login and/or codex login.
+          EOF
+          # strip accidental leading spaces from indented heredoc lines
+          sed -i.bak 's/^          //' "${STAGE}/README-release.txt" && rm -f "${STAGE}/README-release.txt.bak"
 
           ZIP_NAME="agent-usage-${VERSION}-${ARTIFACT}.zip"
           (
             cd "${STAGE}"
-            # zip is enough for modern .app bundles in CI
             zip -r -y "../${ZIP_NAME}" \
               agent-usage agent-usage-tray "Agent Usage.app" README-release.txt
           )
@@ -140,21 +140,20 @@ EOF
             Copy-Item "crates/agent-usage-tray/assets/AppIcon.ico" $stage
           }
 
-          @"
-          Agent Usage $version ($artifact)
-
-          Files:
-            agent-usage.exe        CLI — status / JSON
-            agent-usage-tray.exe   System tray (single-instance)
-            AppIcon.ico            Optional shortcut icon
-
-          Run:
-            .\agent-usage.exe status
-            .\agent-usage-tray.exe
-
-          Create a desktop shortcut to agent-usage-tray.exe if desired.
-          Requirements: Windows 10+, grok login and/or codex login.
-          "@ | Set-Content -Encoding utf8 "$stage/README-release.txt"
+          @(
+            "Agent Usage $version ($artifact)"
+            ""
+            "Files:"
+            "  agent-usage.exe        CLI"
+            "  agent-usage-tray.exe   System tray (single-instance)"
+            "  AppIcon.ico            Optional shortcut icon"
+            ""
+            "Run:"
+            "  .\agent-usage.exe status"
+            "  .\agent-usage-tray.exe"
+            ""
+            "Requirements: Windows 10+, grok login and/or codex login."
+          ) | Set-Content -Encoding utf8 "$stage/README-release.txt"
 
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $zipName = "agent-usage-$version-$artifact.zip"
@@ -175,30 +174,26 @@ EOF
     name: Publish GitHub Release
     needs: build
     runs-on: ubuntu-latest
-    # Tag push always publishes; workflow_dispatch only if publish=true and ref is a tag.
-    if: >
-      github.ref_type == 'tag' && startsWith(github.ref_name, 'v') &&
-      (github.event_name == 'push' || inputs.publish == true)
+    # Publish only for version tags. workflow_dispatch requires publish=true.
+    if: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && (github.event_name == 'push' || inputs.publish == true) }}
 
     steps:
       - name: Download all build artifacts
         uses: actions/download-artifact@v4
         with:
           path: artifacts
-          merge-multiple: false
 
       - name: Collect release files
-        id: files
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p release-files
-          find artifacts -type f -name 'agent-usage-*.zip' -print0 \
-            | xargs -0 -I{} cp -v {} release-files/
+          find artifacts -type f -name 'agent-usage-*.zip' -print \
+            | while read -r f; do cp -v "$f" release-files/; done
           cd release-files
           sha256sum agent-usage-*.zip > SHA256SUMS.txt
           ls -la
-          echo "count=$(ls -1 agent-usage-*.zip | wc -l)" >> "$GITHUB_OUTPUT"
+          test "$(ls -1 agent-usage-*.zip | wc -l)" -ge 2
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -213,19 +208,18 @@ EOF
 
             | Platform | Asset |
             |----------|--------|
-            | **macOS** (Apple Silicon) | `agent-usage-*-macos-aarch64.zip` |
-            | **Windows** (x64) | `agent-usage-*-windows-x64.zip` |
+            | macOS (Apple Silicon) | `agent-usage-*-macos-aarch64.zip` |
+            | Windows (x64) | `agent-usage-*-windows-x64.zip` |
 
-            Each zip includes the **CLI** (`agent-usage`) and **tray** app.
-            macOS also includes **Agent Usage.app** (ad-hoc signed — first open may need System Settings → Privacy & Security).
+            Each zip includes the CLI (`agent-usage`) and tray app.
+            macOS also includes `Agent Usage.app` (ad-hoc signed; first open may need Privacy and Security approval).
 
             ### Quick start
 
-            - **macOS:** unzip → `cp -R "Agent Usage.app" ~/Applications/` → open the app
-            - **Windows:** unzip → run `agent-usage-tray.exe` (single-instance tray)
+            - macOS: unzip, then `cp -R "Agent Usage.app" ~/Applications/` and open the app
+            - Windows: unzip and run `agent-usage-tray.exe` (single-instance tray)
 
             See `SHA256SUMS.txt` for checksums.
-          files: |
-            release-files/*
+          files: release-files/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
