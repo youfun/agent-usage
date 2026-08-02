@@ -1,28 +1,42 @@
-//! macOS / cross-platform tray shell around `agent-usage-core`.
+//! Cross-platform tray shell around `agent-usage-core`.
 //!
-//! Menu bar: compact Grok + Codex quota percentages.
+//! - **macOS:** menu-bar title `G 27% · C 37%` + template icon + dropdown.
+//! - **Windows:** notification-area icon only (no title API); status via
+//!   tooltip, menu headline, and quota-tinted color icon.
+//!
 //! Dropdown: provider quotas + Grok tokens/cost + language (文A · EN/中文/日本語).
+
+// Hide the console window in release builds (Windows tray agent).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod i18n;
 
-use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use agent_usage_core::{
-    collect_snapshot, format_token_trio, format_tokens, format_usd, load_ui_locale, save_ui_locale,
-    CodexRateLimit, CodexRateLimitWindow, CollectOptions, GrokPaths, Snapshot, TokenWindow,
+    collect_snapshot, format_local_dt_short, format_local_ts, format_token_trio, format_tokens,
+    format_usd, load_ui_locale, save_ui_locale, CodexRateLimit, CodexRateLimitWindow,
+    CollectOptions, GrokPaths, Snapshot, TokenWindow,
 };
 use i18n::{Locale, LANG_MENU_MARK};
 use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 use winit::application::ApplicationHandler;
-use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event::{StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::window::WindowId;
 
 const REFRESH_SECS: u64 = 60;
 const MAX_MODEL_ROWS: usize = 12;
+
+/// Quota visual thresholds (max of Grok / Codex used %).
+const WARN_PCT: f64 = 70.0;
+const DANGER_PCT: f64 = 90.0;
+
+/// Windows `NOTIFYICONDATA.szTip` is 128 UTF-16 units (incl. NUL).
+#[cfg(windows)]
+const WIN_TOOLTIP_MAX_UNITS: usize = 127;
 
 /// Stable menu ids — muda's `MenuEvent::set_event_handler` uses OnceCell and
 /// only installs **once**, so item ids must not change across menu rebuilds.
@@ -31,6 +45,16 @@ const ID_QUIT: &str = "agent-usage.quit";
 const ID_LANG_EN: &str = "agent-usage.lang.en";
 const ID_LANG_ZH: &str = "agent-usage.lang.zh";
 const ID_LANG_JA: &str = "agent-usage.lang.ja";
+
+/// Glanceable tray status used for icon tint (and future badges).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuotaStatus {
+    Loading,
+    Ok,
+    Warn,
+    Danger,
+    Error,
+}
 
 enum AppEvent {
     Snapshot(Box<Result<Snapshot, String>>),
@@ -41,42 +65,86 @@ enum AppEvent {
 
 struct App {
     tray: Option<TrayIcon>,
-    tx: mpsc::Sender<AppEvent>,
-    rx: mpsc::Receiver<AppEvent>,
+    proxy: EventLoopProxy<AppEvent>,
     last_refresh: Instant,
     collecting: bool,
     locale: Locale,
     last_result: Option<Result<Snapshot, String>>,
+    last_icon_status: Option<QuotaStatus>,
+    /// Defer tray creation until the event loop is running (required on some platforms).
+    tray_ready: bool,
+    /// Keeps the single-instance guard alive (mutex / lock file).
+    _instance: SingleInstanceGuard,
 }
 
 impl App {
-    fn new(_event_loop: &EventLoop<AppEvent>) -> Self {
+    fn new(event_loop: &EventLoop<AppEvent>, instance: SingleInstanceGuard) -> Self {
         let locale = load_saved_or_system_locale();
-        let (tx, rx) = mpsc::channel();
-        // Install once with stable ids (see ID_* constants).
-        install_menu_event_handler(tx.clone());
-
-        let menu = build_loading_menu(locale);
-
-        let icon = make_icon();
-        let t = locale.text();
-        let tray = TrayIconBuilder::new()
-            .with_menu(Box::new(menu))
-            .with_tooltip(t.app_name)
-            .with_title("…")
-            .with_icon(icon)
-            .with_icon_as_template(true)
-            .build()
-            .ok();
+        let proxy = event_loop.create_proxy();
+        // Install once with stable ids (see ID_* constants). Wake the winit loop.
+        install_menu_event_handler(proxy.clone());
 
         Self {
-            tray,
-            tx,
-            rx,
+            tray: None,
+            proxy,
             last_refresh: Instant::now() - Duration::from_secs(REFRESH_SECS),
             collecting: false,
             locale,
             last_result: None,
+            last_icon_status: None,
+            tray_ready: false,
+            _instance: instance,
+        }
+    }
+
+    /// Create / re-create the tray icon. Safe to call after the event loop starts.
+    fn ensure_tray(&mut self) {
+        if self.tray.is_some() {
+            return;
+        }
+        let status = status_from_result(self.last_result.as_ref());
+        let menu = match &self.last_result {
+            Some(Ok(snap)) => build_snapshot_menu(snap, self.locale),
+            Some(Err(e)) => build_error_menu(e, self.locale),
+            None => build_loading_menu(self.locale),
+        };
+        let icon = make_icon(status);
+        let t = self.locale.text();
+        let tooltip = match &self.last_result {
+            Some(Ok(snap)) => tooltip_for(snap, self.locale),
+            Some(Err(e)) => error_tooltip(e, self.locale),
+            None => t.app_name.into(),
+        };
+
+        let builder = TrayIconBuilder::new()
+            .with_menu(Box::new(menu))
+            .with_tooltip(tooltip)
+            .with_icon(icon)
+            .with_menu_on_left_click(true);
+        #[cfg(target_os = "macos")]
+        let builder = {
+            let title = match &self.last_result {
+                Some(Ok(snap)) => snap.menu_title(),
+                Some(Err(_)) => "?%".into(),
+                None => "…".into(),
+            };
+            builder.with_title(title).with_icon_as_template(true)
+        };
+
+        match builder.build() {
+            Ok(tray) => {
+                if let Err(e) = tray.set_visible(true) {
+                    tracing::warn!(error = %e, "tray set_visible failed");
+                }
+                tracing::info!("tray icon created");
+                eprintln!("agent-usage-tray: tray icon created (check notification area / ^ overflow)");
+                self.last_icon_status = Some(status);
+                self.tray = Some(tray);
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "failed to create tray icon");
+                eprintln!("agent-usage-tray: FAILED to create tray icon: {e}");
+            }
         }
     }
 
@@ -85,7 +153,7 @@ impl App {
             return;
         }
         self.collecting = true;
-        let tx = self.tx.clone();
+        let proxy = self.proxy.clone();
         thread::spawn(move || {
             let opts = CollectOptions {
                 proxy_base: None,
@@ -97,7 +165,7 @@ impl App {
                 cache_path: None,
             };
             let result = collect_snapshot(&opts).map_err(|e| e.to_string());
-            let _ = tx.send(AppEvent::Snapshot(Box::new(result)));
+            let _ = proxy.send_event(AppEvent::Snapshot(Box::new(result)));
         });
     }
 
@@ -119,31 +187,53 @@ impl App {
     }
 
     fn rebuild_menu(&mut self) {
+        self.ensure_tray();
         let locale = self.locale;
+        let status = status_from_result(self.last_result.as_ref());
         let menu = match &self.last_result {
             Some(Ok(snap)) => build_snapshot_menu(snap, locale),
             Some(Err(e)) => build_error_menu(e, locale),
             None => build_loading_menu(locale),
         };
 
-        if let Some(tray) = &self.tray {
-            match &self.last_result {
-                Some(Ok(snap)) => {
-                    tray.set_title(Some(snap.menu_title()));
-                    let _ = tray.set_tooltip(Some(tooltip_for(snap, locale)));
-                }
-                Some(Err(_)) => {
-                    tray.set_title(Some("?%"));
-                    let _ = tray.set_tooltip(Some(locale.text().app_name));
-                }
-                None => {
-                    tray.set_title(Some("…"));
-                    let _ = tray.set_tooltip(Some(locale.text().app_name));
-                }
+        let Some(tray) = &self.tray else {
+            return;
+        };
+        match &self.last_result {
+            Some(Ok(snap)) => {
+                let title = snap.menu_title();
+                set_tray_title(tray, Some(&title));
+                let _ = tray.set_tooltip(Some(tooltip_for(snap, locale)));
             }
-            tray.set_menu(Some(Box::new(menu)));
+            Some(Err(e)) => {
+                set_tray_title(tray, Some("?%"));
+                let _ = tray.set_tooltip(Some(error_tooltip(e, locale)));
+            }
+            None => {
+                set_tray_title(tray, Some("…"));
+                let _ = tray.set_tooltip(Some(locale.text().app_name));
+            }
         }
+
+        // Only recreate HICON when the visual band changes.
+        if self.last_icon_status != Some(status) {
+            if let Err(err) = tray.set_icon(Some(make_icon(status))) {
+                tracing::warn!(error = %err, "failed to set tray icon");
+            } else {
+                self.last_icon_status = Some(status);
+            }
+        }
+
+        tray.set_menu(Some(Box::new(menu)));
     }
+}
+
+/// macOS menu-bar title; no-op on Windows (API unsupported).
+fn set_tray_title(tray: &TrayIcon, title: Option<&str>) {
+    #[cfg(target_os = "macos")]
+    tray.set_title(title);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (tray, title);
 }
 
 fn cache_path() -> Option<std::path::PathBuf> {
@@ -163,7 +253,102 @@ fn persist_locale(locale: Locale) {
     }
 }
 
+fn status_from_result(result: Option<&Result<Snapshot, String>>) -> QuotaStatus {
+    match result {
+        None => QuotaStatus::Loading,
+        Some(Err(_)) => QuotaStatus::Error,
+        Some(Ok(snap)) => status_from_snapshot(snap),
+    }
+}
+
+/// Highest used % across Grok weekly + Codex headline windows.
+fn status_from_snapshot(snap: &Snapshot) -> QuotaStatus {
+    let mut max_pct: Option<f64> = None;
+
+    if let Some(s) = &snap.subscription {
+        if let Some(p) = s.percent {
+            max_pct = Some(max_pct.map_or(p, |m| m.max(p)));
+        }
+    }
+    if let Some(usage) = &snap.codex {
+        if let Some(window) = usage.headline_window() {
+            let p = window.used_percent;
+            max_pct = Some(max_pct.map_or(p, |m| m.max(p)));
+        }
+        if let Some(limit) = &usage.rate_limit {
+            if limit.limit_reached {
+                return QuotaStatus::Danger;
+            }
+        }
+    }
+
+    // No numeric quota but hard API errors on both sides → Error tint.
+    if max_pct.is_none()
+        && snap.subscription.is_none()
+        && snap.codex.is_none()
+        && (snap.subscription_error.is_some() || snap.codex_error.is_some())
+    {
+        return QuotaStatus::Error;
+    }
+
+    match max_pct {
+        Some(p) if p >= DANGER_PCT => QuotaStatus::Danger,
+        Some(p) if p >= WARN_PCT => QuotaStatus::Warn,
+        _ => QuotaStatus::Ok,
+    }
+}
+
 fn tooltip_for(snap: &Snapshot, locale: Locale) -> String {
+    #[cfg(windows)]
+    {
+        return clamp_win_tooltip(&tooltip_for_windows(snap, locale));
+    }
+    #[cfg(not(windows))]
+    {
+        tooltip_for_detailed(snap, locale)
+    }
+}
+
+/// Compact tip for Windows (128 wchar cap): headline first, then a few lines.
+#[cfg(windows)]
+fn tooltip_for_windows(snap: &Snapshot, locale: Locale) -> String {
+    let t = locale.text();
+    let mut lines = vec![t.app_name.into(), snap.menu_title()];
+
+    if let Some(s) = &snap.subscription {
+        if let Some(end) = &s.period_end {
+            lines.push(format!("{}: {}", t.resets, format_local_ts(end)));
+        }
+    }
+    if let Some(usage) = &snap.codex {
+        if let Some(window) = usage.headline_window() {
+            if let Some(reset) = window.reset_at_utc() {
+                lines.push(format!(
+                    "Codex {}: {}",
+                    t.resets,
+                    format_local_dt_short(reset)
+                ));
+            }
+        }
+    }
+    if let Some(w) = &snap.tokens_period {
+        if let Some(c) = w.totals.totals.cost_usd {
+            lines.push(format!("{}: {}", t.period_cost, format_usd(c)));
+        }
+    }
+    if let Some(w) = &snap.tokens_month {
+        if let Some(c) = w.totals.totals.cost_usd {
+            lines.push(format!("{}: {}", t.month_cost, format_usd(c)));
+        }
+    }
+    lines.push(format!("{}: {}", t.last_update, snap.updated_at_local()));
+    lines.push(format!("({} ~{REFRESH_SECS}s)", t.auto_refresh));
+    lines.join("\n")
+}
+
+/// Full multi-line tooltip (macOS / others).
+#[cfg(not(windows))]
+fn tooltip_for_detailed(snap: &Snapshot, locale: Locale) -> String {
     let t = locale.text();
     let mut lines = vec![
         t.app_name.into(),
@@ -174,7 +359,7 @@ fn tooltip_for(snap: &Snapshot, locale: Locale) -> String {
             lines.push(format!("{}: {p:.0}%", t.quota));
         }
         if let Some(end) = &s.period_end {
-            lines.push(format!("{}: {end}", t.resets));
+            lines.push(format!("{}: {}", t.resets, format_local_ts(end)));
         }
     }
     if let Some(usage) = &snap.codex {
@@ -188,7 +373,7 @@ fn tooltip_for(snap: &Snapshot, locale: Locale) -> String {
                 lines.push(format!(
                     "Codex {}: {}",
                     t.resets,
-                    reset.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M")
+                    format_local_dt_short(reset)
                 ));
             }
         }
@@ -207,8 +392,37 @@ fn tooltip_for(snap: &Snapshot, locale: Locale) -> String {
     lines.join("\n")
 }
 
+fn error_tooltip(err: &str, locale: Locale) -> String {
+    let t = locale.text();
+    let raw = format!("{}\n{}: {}", t.app_name, t.error, truncate(err, 80));
+    #[cfg(windows)]
+    {
+        return clamp_win_tooltip(&raw);
+    }
+    #[cfg(not(windows))]
+    {
+        raw
+    }
+}
+
+/// Trim to Windows tray tip capacity (UTF-16 code units, excl. NUL).
+#[cfg(windows)]
+fn clamp_win_tooltip(s: &str) -> String {
+    let mut units = 0usize;
+    let mut out = String::new();
+    for ch in s.chars() {
+        let u = ch.len_utf16();
+        if units + u > WIN_TOOLTIP_MAX_UNITS {
+            break;
+        }
+        units += u;
+        out.push(ch);
+    }
+    out
+}
+
 /// Install menu click handler once. muda's handler is OnceCell — do not rebind.
-fn install_menu_event_handler(tx: mpsc::Sender<AppEvent>) {
+fn install_menu_event_handler(proxy: EventLoopProxy<AppEvent>) {
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         let id = event.id.as_ref();
         let msg = match id {
@@ -220,7 +434,7 @@ fn install_menu_event_handler(tx: mpsc::Sender<AppEvent>) {
             _ => None,
         };
         if let Some(msg) = msg {
-            let _ = tx.send(msg);
+            let _ = proxy.send_event(msg);
         }
     }));
 }
@@ -254,9 +468,16 @@ fn append_actions(menu: &Menu, locale: Locale) {
     let _ = menu.append(&MenuItem::with_id(ID_QUIT, t.quit, true, None));
 }
 
+/// Menu headline — critical on Windows (no bar title); harmless on macOS.
+fn append_status_headline(menu: &Menu, title: &str) {
+    let _ = menu.append(&MenuItem::new(title, false, None));
+    let _ = menu.append(&PredefinedMenuItem::separator());
+}
+
 fn build_loading_menu(locale: Locale) -> Menu {
     let t = locale.text();
     let menu = Menu::new();
+    append_status_headline(&menu, "…");
     let _ = menu.append(&MenuItem::new(t.loading, false, None));
     let _ = menu.append(&PredefinedMenuItem::separator());
     append_actions(&menu, locale);
@@ -266,6 +487,7 @@ fn build_loading_menu(locale: Locale) -> Menu {
 fn build_error_menu(err: &str, locale: Locale) -> Menu {
     let t = locale.text();
     let menu = Menu::new();
+    append_status_headline(&menu, "?%");
     let _ = menu.append(&MenuItem::new(t.error, false, None));
     let _ = menu.append(&MenuItem::new(
         format!("  {}", truncate(err, 60)),
@@ -380,10 +602,7 @@ fn append_codex_window(
         None,
     ));
     if let Some(reset) = window.reset_at_utc() {
-        let reset = reset
-            .with_timezone(&chrono::Local)
-            .format("%Y-%m-%d %H:%M")
-            .to_string();
+        let reset = format_local_dt_short(reset);
         let _ = menu.append(&MenuItem::new(
             format!("    {} {reset}", t.reset),
             false,
@@ -477,6 +696,9 @@ fn build_snapshot_menu(snap: &Snapshot, locale: Locale) -> Menu {
     let t = locale.text();
     let menu = Menu::new();
 
+    // Compact combined % (Windows primary glance surface after opening menu).
+    append_status_headline(&menu, &snap.menu_title());
+
     if let Some(s) = &snap.subscription {
         let pct = s
             .percent
@@ -486,7 +708,7 @@ fn build_snapshot_menu(snap: &Snapshot, locale: Locale) -> Menu {
         let _ = menu.append(&MenuItem::new(format!("{label}: {pct}"), false, None));
         if let Some(end) = &s.period_end {
             let _ = menu.append(&MenuItem::new(
-                format!("  {} {}", t.reset, short_ts(end)),
+                format!("  {} {}", t.reset, format_local_ts(end)),
                 false,
                 None,
             ));
@@ -547,16 +769,6 @@ fn build_snapshot_menu(snap: &Snapshot, locale: Locale) -> Menu {
     menu
 }
 
-fn short_ts(s: &str) -> String {
-    if s.len() >= 16 {
-        let d = &s[..10];
-        let t = &s[11..16];
-        format!("{d} {t}")
-    } else {
-        s.to_string()
-    }
-}
-
 fn short_model_name(model: &str) -> String {
     let s = model.strip_prefix("grok-").unwrap_or(model);
     if s.chars().count() > 28 {
@@ -568,7 +780,23 @@ fn short_model_name(model: &str) -> String {
 }
 
 impl ApplicationHandler<AppEvent> for App {
-    fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
+    fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: StartCause) {
+        // Earliest safe point with winit: create tray once the loop is live.
+        if matches!(cause, StartCause::Init) && !self.tray_ready {
+            self.tray_ready = true;
+            self.ensure_tray();
+            self.request_refresh();
+        }
+    }
+
+    fn resumed(&mut self, _event_loop: &ActiveEventLoop) {
+        // Some backends only hit resumed; ensure tray exists.
+        if !self.tray_ready {
+            self.tray_ready = true;
+            self.ensure_tray();
+            self.request_refresh();
+        }
+    }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
         match event {
@@ -588,16 +816,9 @@ impl ApplicationHandler<AppEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        while let Ok(ev) = self.rx.try_recv() {
-            match ev {
-                AppEvent::Snapshot(r) => self.apply_snapshot(*r),
-                AppEvent::MenuRefresh => self.request_refresh(),
-                AppEvent::MenuQuit => {
-                    event_loop.exit();
-                    return;
-                }
-                AppEvent::MenuLocale(loc) => self.set_locale(loc),
-            }
+        // Retry tray if creation failed earlier (e.g. explorer not ready).
+        if self.tray.is_none() {
+            self.ensure_tray();
         }
 
         if !self.collecting && self.last_refresh.elapsed() >= Duration::from_secs(REFRESH_SECS) {
@@ -619,49 +840,237 @@ fn truncate(s: &str, max: usize) -> String {
     }
 }
 
-/// Menu-bar / tray icon from packaged assets (generated app mark).
-fn make_icon() -> Icon {
-    const ICON_PNG: &[u8] = include_bytes!("../assets/tray-template-64.png");
-    if let Ok(img) = image::load_from_memory(ICON_PNG) {
-        let rgba = img.into_rgba8();
-        let (w, h) = rgba.dimensions();
-        if let Ok(icon) = Icon::from_rgba(rgba.into_raw(), w, h) {
-            return icon;
-        }
-    }
+#[cfg(target_os = "macos")]
+fn icon_from_png(bytes: &[u8]) -> Option<Icon> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let rgba = img.into_rgba8();
+    let (w, h) = rgba.dimensions();
+    Icon::from_rgba(rgba.into_raw(), w, h).ok()
+}
+
+/// High-contrast disc for Windows notification area (dark taskbar friendly).
+///
+/// The packaged `icon-32.png` is near-black (~RGB 43) and disappears on Win11 dark trays.
+fn windows_status_icon(status: QuotaStatus) -> Icon {
     let size = 32u32;
+    let accent = match status {
+        QuotaStatus::Ok => [0u8, 220, 130],
+        QuotaStatus::Loading => [170u8, 175, 185],
+        QuotaStatus::Warn => [255u8, 185, 30],
+        QuotaStatus::Danger => [255u8, 70, 70],
+        QuotaStatus::Error => [230u8, 90, 90],
+    };
+    let border = [255u8, 255, 255];
     let mut rgba = vec![0u8; (size * size * 4) as usize];
+    let cx = (size as f32 - 1.0) / 2.0;
+    let cy = cx;
+    let r_outer = size as f32 * 0.46;
+    let r_inner = size as f32 * 0.34;
     for y in 0..size {
         for x in 0..size {
+            let dx = x as f32 - cx;
+            let dy = y as f32 - cy;
+            let d = (dx * dx + dy * dy).sqrt();
             let i = ((y * size + x) * 4) as usize;
-            rgba[i] = 40;
-            rgba[i + 1] = 44;
-            rgba[i + 2] = 48;
-            rgba[i + 3] = 255;
-            if (10..22).contains(&x) && (8..24).contains(&y) {
-                rgba[i] = 120;
-                rgba[i + 1] = 220;
-                rgba[i + 2] = 160;
+            if d <= r_inner {
+                rgba[i] = accent[0];
+                rgba[i + 1] = accent[1];
+                rgba[i + 2] = accent[2];
+                rgba[i + 3] = 255;
+            } else if d <= r_outer {
+                // Soft white ring for contrast on any taskbar theme.
+                let t = ((r_outer - d) / (r_outer - r_inner)).clamp(0.0, 1.0);
+                rgba[i] = border[0];
+                rgba[i + 1] = border[1];
+                rgba[i + 2] = border[2];
+                rgba[i + 3] = (220.0 * t + 35.0) as u8;
             }
         }
     }
-    Icon::from_rgba(rgba, size, size).expect("icon")
+    Icon::from_rgba(rgba, size, size).expect("windows tray icon")
+}
+
+/// Platform tray icon.
+///
+/// - **macOS:** monochrome template (system tints for light/dark menu bar).
+/// - **Windows / others:** bright status disc (green → amber → red).
+fn make_icon(status: QuotaStatus) -> Icon {
+    #[cfg(target_os = "macos")]
+    {
+        const ICON_PNG: &[u8] = include_bytes!("../assets/tray-template-64.png");
+        if let Some(icon) = icon_from_png(ICON_PNG) {
+            return icon;
+        }
+        return windows_status_icon(status);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        windows_status_icon(status)
+    }
+}
+
+// ── Single-instance guard ─────────────────────────────────────────────
+
+/// Process-lifetime exclusive ownership. Dropping releases the OS lock.
+struct SingleInstanceGuard {
+    #[cfg(windows)]
+    _mutex: windows_sys::Win32::Foundation::HANDLE,
+    #[cfg(unix)]
+    _file: std::fs::File,
+}
+
+/// Acquire exclusive ownership. `Err` means another tray is already running.
+fn acquire_single_instance() -> Result<SingleInstanceGuard, String> {
+    #[cfg(windows)]
+    {
+        acquire_single_instance_windows()
+    }
+    #[cfg(unix)]
+    {
+        acquire_single_instance_unix()
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        // Unknown platform: do not block startup.
+        Ok(SingleInstanceGuard {})
+    }
+}
+
+/// Named mutex — reliable for Win32 tray apps (file locks are easy to get wrong).
+#[cfg(windows)]
+fn acquire_single_instance_windows() -> Result<SingleInstanceGuard, String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+
+    // Local\ = per-user session; avoids needing admin for Global\.
+    const NAME: &str = "Local\\dev.selftool.agent-usage-tray";
+    let wide: Vec<u16> = std::ffi::OsStr::new(NAME)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let handle: HANDLE = unsafe { CreateMutexW(std::ptr::null(), 1, wide.as_ptr()) };
+    if handle.is_null() {
+        return Err(format!(
+            "CreateMutexW failed: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let err = unsafe { GetLastError() };
+    if err == ERROR_ALREADY_EXISTS {
+        // We still got a handle to the existing mutex — close it and refuse to run.
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(handle);
+        }
+        return Err("another agent-usage-tray is already running".into());
+    }
+    Ok(SingleInstanceGuard { _mutex: handle })
+}
+
+#[cfg(windows)]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self._mutex);
+        }
+    }
+}
+
+/// Lock file under `~/.grok/usage-cache/` (or temp).
+#[cfg(unix)]
+fn acquire_single_instance_unix() -> Result<SingleInstanceGuard, String> {
+    use fs4::fs_std::FileExt;
+    use std::fs::{self, OpenOptions};
+    use std::io::Write;
+    use std::path::PathBuf;
+
+    let path: PathBuf = GrokPaths::resolve()
+        .map(|p| p.usage_cache.with_file_name("agent-usage-tray.lock"))
+        .unwrap_or_else(|_| std::env::temp_dir().join("agent-usage-tray.lock"));
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create lock dir: {e}"))?;
+    }
+    let mut file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|e| format!("open lock {}: {e}", path.display()))?;
+    file.try_lock_exclusive().map_err(|e| {
+        format!(
+            "another agent-usage-tray is already running (lock {}): {e}",
+            path.display()
+        )
+    })?;
+    let _ = file.set_len(0);
+    let _ = writeln!(file, "{}", std::process::id());
+    let _ = file.flush();
+    Ok(SingleInstanceGuard { _file: file })
+}
+
+/// Windows release builds have no console — show a small dialog.
+#[cfg(windows)]
+fn notify_already_running(msg: &str) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND,
+    };
+    let text: Vec<u16> = std::ffi::OsStr::new(msg)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let caption: Vec<u16> = std::ffi::OsStr::new("Agent Usage")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            caption.as_ptr(),
+            MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn notify_already_running(msg: &str) {
+    eprintln!("{msg}");
 }
 
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .with_writer(std::io::stderr)
         .init();
+
+    let instance = match acquire_single_instance() {
+        Ok(g) => g,
+        Err(e) => {
+            tracing::warn!("{e}");
+            eprintln!("agent-usage-tray: {e}");
+            // Set AGENT_USAGE_TRAY_SILENT=1 to skip the Win32 dialog (tests/scripts).
+            if std::env::var_os("AGENT_USAGE_TRAY_SILENT").is_none() {
+                notify_already_running(
+                    "Agent Usage is already running.\n\nCheck the system tray / notification area.",
+                );
+            }
+            // Exit 0: double-clicking the shortcut is not an error.
+            std::process::exit(0);
+        }
+    };
+    tracing::info!("single-instance lock acquired");
+    eprintln!("agent-usage-tray: starting…");
 
     let event_loop = EventLoop::<AppEvent>::with_user_event()
         .build()
         .expect("event loop");
 
-    let mut app = App::new(&event_loop);
-    app.request_refresh();
+    let mut app = App::new(&event_loop, instance);
     event_loop.run_app(&mut app).expect("run");
 }

@@ -1,7 +1,12 @@
-//! Human-readable quantity formatting (token counts, USD).
+//! Human-readable quantity formatting (token counts, USD, local times).
 //!
 //! Token style matches common LLM dashboards: `1.2K`, `11.4M` (SI-ish,
 //! base-1000), not full integers.
+//!
+//! Reset / period timestamps from APIs are usually UTC; UI should show
+//! **system local timezone** via [`format_local_ts`] / [`format_local_dt`].
+
+use chrono::{DateTime, Local, Utc};
 
 /// Compact token count: `842`, `1.2K`, `11.4M`, `1.05B`.
 ///
@@ -64,6 +69,53 @@ pub fn format_token_trio(input: u64, output: u64, cached: u64) -> String {
     )
 }
 
+/// Format a UTC [`DateTime`] in the system local timezone (`YYYY-MM-DD HH:MM:SS`).
+pub fn format_local_dt(dt: DateTime<Utc>) -> String {
+    dt.with_timezone(&Local)
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string()
+}
+
+/// Format a UTC [`DateTime`] in local time, minute precision (`YYYY-MM-DD HH:MM`).
+pub fn format_local_dt_short(dt: DateTime<Utc>) -> String {
+    dt.with_timezone(&Local)
+        .format("%Y-%m-%d %H:%M")
+        .to_string()
+}
+
+/// Parse an RFC3339 / ISO-8601 string (API reset / period fields) and format
+/// in the **system local timezone**.
+///
+/// Minute precision for menus. On parse failure, returns a lightly cleaned
+/// fallback of the original string (never panics).
+pub fn format_local_ts(s: &str) -> String {
+    format_local_ts_with(s, "%Y-%m-%d %H:%M")
+}
+
+/// Same as [`format_local_ts`] with second precision (`YYYY-MM-DD HH:MM:SS`).
+pub fn format_local_ts_full(s: &str) -> String {
+    format_local_ts_with(s, "%Y-%m-%d %H:%M:%S")
+}
+
+fn format_local_ts_with(s: &str, fmt: &str) -> String {
+    let raw = s.trim();
+    if raw.is_empty() {
+        return String::new();
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
+        return dt.with_timezone(&Local).format(fmt).to_string();
+    }
+    // Billing sometimes omits offset or uses a space separator.
+    if let Some(dt) = crate::sessions::parse_rfc3339_utc(raw) {
+        return dt.with_timezone(&Local).format(fmt).to_string();
+    }
+    // Last resort: strip trailing `Z` / offset noise for display only.
+    if raw.len() >= 16 && raw.as_bytes().get(10) == Some(&b'T') {
+        return format!("{} {}", &raw[..10], &raw[11..16]);
+    }
+    raw.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,5 +129,16 @@ mod tests {
         assert_eq!(format_tokens(11_351_901), "11.4M");
         assert_eq!(format_tokens(10_778_752), "10.8M");
         assert_eq!(format_tokens(1_000_000), "1M");
+    }
+
+    #[test]
+    fn local_ts_parses_rfc3339_utc() {
+        // Offset-aware parse always succeeds; wall clock depends on host TZ.
+        let s = format_local_ts("2026-08-02T11:58:55.347849+00:00");
+        assert!(
+            s.starts_with("2026-08-02 ") || s.starts_with("2026-08-02"),
+            "unexpected local format: {s}"
+        );
+        assert_eq!(s.len(), "2026-08-02 19:58".len());
     }
 }

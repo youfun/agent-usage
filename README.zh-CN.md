@@ -11,7 +11,7 @@
 | **Grok Token 费用** | in / out / cached + 美元（优先服务端 ticks，否则价表估算） |
 | **界面** | 菜单栏组合显示 `G 27% · C 37%` + 下拉详情；CLI 供脚本 |
 
-**技术栈：** Rust core + CLI + tray（先做 macOS）。业务逻辑集中在 core，后续 Linux / Windows 托盘可复用。
+**技术栈：** Rust core + CLI + tray（macOS 菜单栏 + Windows 通知区域）。业务逻辑集中在 core。
 
 ```text
 crates/
@@ -41,7 +41,9 @@ LICENSE              # MIT
 - Rust 1.88+（edition 2021）
 - 已执行 `grok login`，存在 `~/.grok/auth.json`（仅使用 Codex 时可选）
 - 已执行 `codex login`，存在 `~/.codex/auth.json`（仅使用 Grok 时可选）
-- macOS 13+（菜单栏 / `.app`）；CLI 可在其他系统使用
+- macOS 13+（菜单栏 / `.app`）
+- Windows 10+（系统托盘 `agent-usage-tray.exe`）
+- CLI 可在其他系统使用
 
 ## 构建与运行
 
@@ -53,8 +55,9 @@ cargo build --release
 ./target/release/agent-usage status
 ./target/release/agent-usage status --json
 
-# 直接跑菜单栏二进制（非 .app）
+# 直接跑菜单栏 / 托盘二进制
 ./target/release/agent-usage-tray
+# Windows: target\release\agent-usage-tray.exe
 ```
 
 开发调试：
@@ -63,6 +66,18 @@ cargo build --release
 cargo run -p agent-usage-cli -- status
 cargo run -p agent-usage-tray
 ```
+
+### Windows 托盘说明
+
+Windows **没有**图标旁常驻文字（`tray-icon` 上 `set_title` 不支持）。本应用用下列方式补偿：
+
+| 表面 | 内容 |
+|------|------|
+| **Tooltip（悬停）** | 压缩摘要：应用名 + `G 27% · C 37%` + 重置/费用（≤127 个 UTF-16 单元） |
+| **菜单首行** | 同样的组合百分比（禁用项 headline） |
+| **图标着色** | 彩色图标（`icon-32.png`）；用量 ≥70% 琥珀、≥90% 红色 |
+
+若图标被收进溢出区：**设置 → 个性化 → 任务栏 → 其他系统托盘图标**，打开 **Agent Usage**。Release 构建会隐藏控制台窗口（`windows_subsystem`）。
 
 | 参数 | 含义 |
 |------|------|

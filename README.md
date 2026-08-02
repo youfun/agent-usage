@@ -11,7 +11,7 @@ Cross-platform monitor for **Grok Build CLI usage** and **Codex subscription quo
 | **Grok token cost** | in / out / cached + USD (server ticks, else API price table) |
 | **UI** | Compact combined menu bar (`G 27% · C 37%`) + tray dropdown; CLI for scripts |
 
-**Stack:** Rust core + CLI + tray (macOS first). Logic is shared so Linux/Windows trays can reuse the same crate later.
+**Stack:** Rust core + CLI + tray (macOS menu bar + Windows notification area). Logic is shared in `agent-usage-core`.
 
 ```text
 crates/
@@ -41,7 +41,9 @@ Not an official xAI or OpenAI product.
 - Rust 1.88+ (edition 2021)
 - `grok login` so `~/.grok/auth.json` exists (optional if using Codex only)
 - `codex login` so `~/.codex/auth.json` exists (optional if using Grok only)
-- macOS 13+ for the tray / `.app` (CLI works on other platforms)
+- macOS 13+ for the menu-bar app / `.app`
+- Windows 10+ for the system-tray binary (`agent-usage-tray.exe`)
+- CLI works on other platforms without a tray
 
 ## Build & run
 
@@ -53,8 +55,9 @@ cargo build --release
 ./target/release/agent-usage status
 ./target/release/agent-usage status --json
 
-# Menu bar binary (no .app)
+# Menu bar / tray binary
 ./target/release/agent-usage-tray
+# Windows: target\release\agent-usage-tray.exe
 ```
 
 Dev:
@@ -63,6 +66,18 @@ Dev:
 cargo run -p agent-usage-cli -- status
 cargo run -p agent-usage-tray
 ```
+
+### Windows tray notes
+
+Windows has **no menu-bar title** next to the tray icon (`tray-icon` documents `set_title` as unsupported). This app compensates by:
+
+| Surface | Content |
+|---------|---------|
+| **Tooltip** (hover) | Compact: app name + `G 27% · C 37%` + resets/cost (≤127 UTF-16 units) |
+| **Menu headline** | Same combined % as the first (disabled) row |
+| **Icon tint** | Color mark (`icon-32.png`); amber ≥70%, red ≥90% used |
+
+If the icon is hidden: **Settings → Personalization → Taskbar → Other system tray icons** and enable **Agent Usage**. Release builds hide the console (`windows_subsystem`).
 
 | Flag | Meaning |
 |------|---------|

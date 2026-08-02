@@ -30,7 +30,10 @@ pub use codex::{
     CodexRateLimit, CodexRateLimitWindow, CodexResetCredits, CodexUsage, CodexUsageError,
     CODEX_USAGE_URL,
 };
-pub use format::{format_token_trio, format_tokens, format_usd};
+pub use format::{
+    format_local_dt, format_local_dt_short, format_local_ts, format_local_ts_full, format_token_trio,
+    format_tokens, format_usd,
+};
 pub use paths::{CodexPaths, GrokPaths, PathsError};
 pub use pricing::{ticks_to_usd, CostEstimate, PriceTable, PricingError, USD_TICKS_PER_USD};
 pub use sessions::{

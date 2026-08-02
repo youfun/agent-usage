@@ -1,6 +1,7 @@
 use agent_usage_core::{
-    collect_snapshot, format_token_trio, format_tokens, format_usd, CodexRateLimit,
-    CodexRateLimitWindow, CollectOptions, Snapshot, TokenWindow,
+    collect_snapshot, format_local_dt, format_local_dt_short, format_local_ts_full,
+    format_token_trio, format_tokens, format_usd, CodexRateLimit, CodexRateLimitWindow,
+    CollectOptions, Snapshot, TokenWindow,
 };
 use clap::{Parser, Subcommand};
 
@@ -119,10 +120,10 @@ fn print_human(snap: &Snapshot) {
                 println!("  used/limit: ${u:.2} / ${l:.2}");
             }
             if let Some(start) = &s.period_start {
-                println!("  period start: {start}");
+                println!("  period start: {}", format_local_ts_full(start));
             }
             if let Some(end) = &s.period_end {
-                println!("  period end:   {end}  (reset)");
+                println!("  period end:   {}  (reset, local)", format_local_ts_full(end));
             }
             if let Some(pre) = s.prepaid_usd {
                 println!("  prepaid: ${pre:.2}");
@@ -203,7 +204,7 @@ fn print_codex_window(label: &str, window: &CodexRateLimitWindow) {
         window.used_percent
     );
     if let Some(reset) = window.reset_at_utc() {
-        println!("    reset: {}", reset.to_rfc3339());
+        println!("    reset: {}  (local)", format_local_dt_short(reset));
     } else if window.reset_after_seconds > 0 {
         println!("    reset in: {}s", window.reset_after_seconds);
     }
@@ -212,10 +213,10 @@ fn print_codex_window(label: &str, window: &CodexRateLimitWindow) {
 fn print_token_window(win: &TokenWindow) {
     println!("== Tokens · {} ==", win.label);
     if let Some(s) = win.since {
-        println!("  since: {}", s.to_rfc3339());
+        println!("  since: {}", format_local_dt(s));
     }
     if let Some(u) = win.until {
-        println!("  until: {}  (next reset)", u.to_rfc3339());
+        println!("  until: {}  (next reset, local)", format_local_dt(u));
     }
     let t = &win.totals;
     let tot = &t.totals;
