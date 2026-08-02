@@ -79,6 +79,38 @@ Windows **没有**图标旁常驻文字（`tray-icon` 上 `set_title` 不支持�
 
 若图标被收进溢出区：**设置 → 个性化 → 任务栏 → 其他系统托盘图标**，打开 **Agent Usage**。Release 构建会隐藏控制台窗口（`windows_subsystem`）。
 
+## GitHub Actions / Release
+
+| Workflow | 触发 | 作用 |
+|----------|------|------|
+| **CI** | push / PR | 在 **macOS** 与 **Windows** 上 `cargo test` + release 编译 |
+| **Release** | 标签 `v*` | 双平台打包 zip → 上传 **GitHub Release** |
+
+发布：
+
+```bash
+# 如需先改 Cargo.toml workspace.package version
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+产物示例（`v0.2.0`）：
+
+| 文件 | 内容 |
+|------|------|
+| `agent-usage-0.2.0-macos-aarch64.zip` | CLI + tray + `Agent Usage.app` |
+| `agent-usage-0.2.0-windows-x64.zip` | `agent-usage.exe` + `agent-usage-tray.exe` |
+| `SHA256SUMS.txt` | 校验和 |
+
+也可在 **Actions → Release → Run workflow** 手动跑（仅当当前 ref 是 `v*` 标签且勾选 publish 时才发版）。
+
+本地打包：
+
+```bash
+INSTALL_APP=0 ./scripts/package-macos-app.sh
+pwsh ./scripts/package-windows.ps1
+```
+
 | 参数 | 含义 |
 |------|------|
 | `--json` | JSON 快照 |

@@ -1,0 +1,231 @@
+# Build macOS + Windows release artifacts and publish a GitHub Release on tags.
+#
+# Trigger:
+#   git tag v0.2.0 && git push origin v0.2.0
+#   or: Actions → Release → Run workflow
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Create/update a GitHub Release (needs a v* tag on this ref)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  build:
+    name: Build ${{ matrix.artifact }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            artifact: macos-aarch64
+            shell: bash
+          - os: windows-latest
+            artifact: windows-x64
+            shell: pwsh
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88"
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ matrix.os }}
+          save-if: ${{ github.ref_type == 'tag' }}
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="$(awk '
+              /^\[workspace.package\]$/ { in_pkg=1; next }
+              /^\[/ { in_pkg=0 }
+              in_pkg && /^version = "/ {
+                split($0, p, "\""); print p[2]; exit
+              }
+            ' Cargo.toml)"
+          fi
+          test -n "${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: ${VERSION}"
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Build release binaries
+        run: cargo build --release -p agent-usage-cli -p agent-usage-tray
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          set -euo pipefail
+          INSTALL_APP=0 ./scripts/package-macos-app.sh
+
+          STAGE="dist/stage-macos"
+          rm -rf "${STAGE}"
+          mkdir -p "${STAGE}"
+
+          cp target/release/agent-usage "${STAGE}/"
+          cp target/release/agent-usage-tray "${STAGE}/"
+          chmod +x "${STAGE}/agent-usage" "${STAGE}/agent-usage-tray"
+          cp -R "dist/Agent Usage.app" "${STAGE}/"
+
+          cat > "${STAGE}/README-release.txt" <<EOF
+Agent Usage ${VERSION} (${ARTIFACT})
+
+Files:
+  agent-usage          CLI — status / JSON
+  agent-usage-tray     Menu-bar binary (raw)
+  Agent Usage.app      Double-click menu-bar app (ad-hoc signed)
+
+Install app:
+  cp -R "Agent Usage.app" ~/Applications/
+  open ~/Applications/Agent\ Usage.app
+
+Requirements: macOS 13+, grok login and/or codex login.
+EOF
+
+          ZIP_NAME="agent-usage-${VERSION}-${ARTIFACT}.zip"
+          (
+            cd "${STAGE}"
+            # zip is enough for modern .app bundles in CI
+            zip -r -y "../${ZIP_NAME}" \
+              agent-usage agent-usage-tray "Agent Usage.app" README-release.txt
+          )
+          ls -la dist/*.zip
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = $env:VERSION
+          $artifact = $env:ARTIFACT
+          $stage = "dist/stage-windows"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+          Copy-Item "target/release/agent-usage.exe" $stage
+          Copy-Item "target/release/agent-usage-tray.exe" $stage
+          if (Test-Path "crates/agent-usage-tray/assets/AppIcon.ico") {
+            Copy-Item "crates/agent-usage-tray/assets/AppIcon.ico" $stage
+          }
+
+          @"
+          Agent Usage $version ($artifact)
+
+          Files:
+            agent-usage.exe        CLI — status / JSON
+            agent-usage-tray.exe   System tray (single-instance)
+            AppIcon.ico            Optional shortcut icon
+
+          Run:
+            .\agent-usage.exe status
+            .\agent-usage-tray.exe
+
+          Create a desktop shortcut to agent-usage-tray.exe if desired.
+          Requirements: Windows 10+, grok login and/or codex login.
+          "@ | Set-Content -Encoding utf8 "$stage/README-release.txt"
+
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $zipName = "agent-usage-$version-$artifact.zip"
+          $zipPath = Join-Path (Resolve-Path dist) $zipName
+          if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+          Compress-Archive -Path "$stage/*" -DestinationPath $zipPath -Force
+          Get-ChildItem dist/*.zip | Format-Table Name, Length
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-usage-${{ steps.ver.outputs.version }}-${{ matrix.artifact }}
+          path: dist/agent-usage-*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    # Tag push always publishes; workflow_dispatch only if publish=true and ref is a tag.
+    if: >
+      github.ref_type == 'tag' && startsWith(github.ref_name, 'v') &&
+      (github.event_name == 'push' || inputs.publish == true)
+
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: false
+
+      - name: Collect release files
+        id: files
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-files
+          find artifacts -type f -name 'agent-usage-*.zip' -print0 \
+            | xargs -0 -I{} cp -v {} release-files/
+          cd release-files
+          sha256sum agent-usage-*.zip > SHA256SUMS.txt
+          ls -la
+          echo "count=$(ls -1 agent-usage-*.zip | wc -l)" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Agent Usage ${{ github.ref_name }}
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          body: |
+            ## Downloads
+
+            | Platform | Asset |
+            |----------|--------|
+            | **macOS** (Apple Silicon) | `agent-usage-*-macos-aarch64.zip` |
+            | **Windows** (x64) | `agent-usage-*-windows-x64.zip` |
+
+            Each zip includes the **CLI** (`agent-usage`) and **tray** app.
+            macOS also includes **Agent Usage.app** (ad-hoc signed — first open may need System Settings → Privacy & Security).
+
+            ### Quick start
+
+            - **macOS:** unzip → `cp -R "Agent Usage.app" ~/Applications/` → open the app
+            - **Windows:** unzip → run `agent-usage-tray.exe` (single-instance tray)
+
+            See `SHA256SUMS.txt` for checksums.
+          files: |
+            release-files/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -79,6 +79,38 @@ Windows has **no menu-bar title** next to the tray icon (`tray-icon` documents `
 
 If the icon is hidden: **Settings → Personalization → Taskbar → Other system tray icons** and enable **Agent Usage**. Release builds hide the console (`windows_subsystem`).
 
+## GitHub Actions / Releases
+
+| Workflow | Trigger | What it does |
+|----------|---------|----------------|
+| **CI** | push / PR | `cargo test` + release build on **macOS** and **Windows** |
+| **Release** | tag `v*` | Build + zip both platforms → **GitHub Release** assets |
+
+Publish a release:
+
+```bash
+# bump version in Cargo.toml workspace.package if needed, then:
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+Assets (example for `v0.2.0`):
+
+| File | Contents |
+|------|----------|
+| `agent-usage-0.2.0-macos-aarch64.zip` | CLI + tray + `Agent Usage.app` |
+| `agent-usage-0.2.0-windows-x64.zip` | `agent-usage.exe` + `agent-usage-tray.exe` |
+| `SHA256SUMS.txt` | checksums |
+
+Manual run: **Actions → Release → Run workflow** (check *publish* only when the ref is a `v*` tag).
+
+Local packaging helpers:
+
+```bash
+INSTALL_APP=0 ./scripts/package-macos-app.sh
+pwsh ./scripts/package-windows.ps1
+```
+
 | Flag | Meaning |
 |------|---------|
 | `--json` | Machine-readable snapshot |
